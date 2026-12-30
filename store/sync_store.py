@@ -39,9 +39,11 @@ reachable = []
 for e in own:
     url = e.get("resources", {}).get("apkUrl", "")
     try:
-        req = urllib.request.Request(url, method="HEAD")
-        with urllib.request.urlopen(req, timeout=30) as r:
-            if r.status == 200:
+        # Ranged GET, not HEAD: jsDelivr HEAD via some proxies times out
+        # even when the file downloads fine (seen 2026-12-31).
+        req = urllib.request.Request(url, headers={"Range": "bytes=0-0"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            if r.status in (200, 206):
                 reachable.append(e)
             else:
                 print(f"own extension skipped (HTTP {r.status}): {e['name']}")
