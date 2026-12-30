@@ -1,6 +1,6 @@
-# ZulManga extension store
+# Zulmeo Extensions
 
-Filtered extension store index for ZulManga containing only the NSFW (18+)
+Filtered extension store index (Zulmeo Extensions) for ZulManga containing only the NSFW (18+)
 extensions from the Keiyoushi store, synced daily by `sync_store.py`.
 
 All extensions are built and signed by the [Keiyoushi](https://keiyoushi.github.io)

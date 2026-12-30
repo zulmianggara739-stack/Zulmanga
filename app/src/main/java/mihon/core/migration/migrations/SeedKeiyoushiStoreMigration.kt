@@ -12,7 +12,7 @@ import mihon.domain.extension.repository.ExtensionStoreRepository
 import tachiyomi.core.common.util.system.logcat
 
 /**
- * ZulManga fork: seed the ZulManga extension store (NSFW-only filtered mirror of Keiyoushi, Apache-2.0, synced daily) so extensions are
+ * ZulManga fork: seed the Zulmeo Extensions store (NSFW-only filtered mirror of Keiyoushi, Apache-2.0, synced daily) so extensions are
  * available inside the app on first launch without pasting a link.
  *
  * Runs on every launch (Migration.ALWAYS, which is also the only kind that
@@ -30,7 +30,13 @@ class SeedKeiyoushiStoreMigration(
     override suspend fun invoke(migrationContext: MigrationContext): Boolean = withContext(Dispatchers.IO) {
         try {
             val existing = repository.getAll()
-            if (existing.none { it.indexUrl == ZULMANGA_INDEX_URL }) {
+            val ours = existing.firstOrNull { it.indexUrl == ZULMANGA_INDEX_URL }
+            if (ours != null && ours.name != STORE_NAME) {
+                // Store renamed to Zulmeo Extensions: update the existing
+                // entry in place instead of seeding a duplicate.
+                repository.upsert(ours.copy(name = STORE_NAME))
+            }
+            if (ours == null) {
                 // Prefer fetching the real store metadata (name, signing key);
                 // fall back to a placeholder row when offline. The placeholder
                 // still lists extensions, and refreshAll() later replaces it
@@ -39,17 +45,18 @@ class SeedKeiyoushiStoreMigration(
                 if (inserted.isFailure) {
                     repository.insertFromPreference(
                         indexUrl = ZULMANGA_INDEX_URL,
-                        name = "ZulManga",
+                        name = STORE_NAME,
                     )
                 }
             }
         } catch (e: Exception) {
-            logcat(LogPriority.ERROR, e) { "Error seeding ZulManga extension store" }
+            logcat(LogPriority.ERROR, e) { "Error seeding Zulmeo Extensions store" }
         }
         return@withContext true
     }
 
     companion object {
+        const val STORE_NAME = "Zulmeo Extensions"
         const val ZULMANGA_INDEX_URL = "https://raw.githubusercontent.com/zulmianggara739-stack/Zulmanga/main/store/index.json"
     }
 }

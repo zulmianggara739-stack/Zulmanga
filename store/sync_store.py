@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate ZulManga NSFW-only extension store index from Keiyoushi.
+"""Generate Zulmeo Extensions NSFW-only extension store index from Keiyoushi.
 
 Keiyoushi extensions are Apache-2.0 (keiyoushi/extensions-source).
 This filtered index preserves original extension APK/icon URLs and the
@@ -21,7 +21,7 @@ nsfw = [e for e in exts if e.get("contentWarning") == "CONTENT_WARNING_NSFW"]
 assert len(nsfw) > 100, f"suspicious NSFW count {len(nsfw)}"
 
 store = {
-    "name": "ZulManga",
+    "name": "Zulmeo Extensions",
     "badgeLabel": "ZUL",
     # Extensions are built/signed by Keiyoushi; keep their key so Mihon
     # trusts the APKs. Attribution in store/README.md.
