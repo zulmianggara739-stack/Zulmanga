@@ -1,0 +1,67 @@
+name: Build Zulmeo Extensions
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/build-extensions.yml'
+      - 'extensions/**'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Doujindesu extension APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: temurin
+
+      - name: Install Android SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-34" \
+            "build-tools;35.0.0"
+
+      - name: Download Kotlin compiler and deps
+        run: |
+          mkdir -p "$HOME/workspace/zulmanga/extensions/tools"
+          cd "$HOME/workspace/zulmanga/extensions/tools"
+          curl -sL -o kotlin-compiler.zip https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip
+          unzip -q kotlin-compiler.zip
+          curl -sL -o okhttp.jar https://repo1.maven.org/maven2/com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar
+          curl -sL -o okio.jar https://repo1.maven.org/maven2/com/squareup/okio/okio-jvm/3.9.1/okio-jvm-3.9.1.jar
+
+      # NOTE: signing keystore is NOT in this repo. CI builds an unsigned APK
+      # artifact; the maintainer re-signs locally with the stable Zulmeo
+      # Extensions keystore before publishing to the store release.
+      - name: Build extension (unsigned)
+        run: |
+          mkdir -p "$HOME/workspace/zulmanga/extensions"
+          ln -sfn "$GITHUB_WORKSPACE/extensions/doujindesu" "$HOME/workspace/zulmanga/extensions/doujindesu"
+          ln -sfn "$ANDROID_HOME" "$HOME/workspace/tools/android-sdk" || true
+          mkdir -p "$HOME/workspace/tools"
+          ln -sfn "$ANDROID_HOME" "$HOME/workspace/tools/android-sdk"
+          cd extensions/doujindesu
+          bash build-ci.sh
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: doujindesu-extension-unsigned
+          path: extensions/doujindesu/build/unsigned.apk
+          if-no-files-found: error
+          retention-days: 14
+          
