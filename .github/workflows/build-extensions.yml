@@ -46,12 +46,13 @@ jobs:
 
       # NOTE: signing keystore is NOT in this repo. CI builds an unsigned APK
       # artifact; the maintainer re-signs locally with the stable Zulmeo
-      # Extensions keystore before publishing to the store release.
+      # Extensions keystore and commits the signed APK base64-encoded under
+      # extensions/doujindesu/release/, which the publish step below decodes
+      # and uploads to the zulmeo-extensions release for the store.
       - name: Build extension (unsigned)
         run: |
           mkdir -p "$HOME/workspace/zulmanga/extensions"
           ln -sfn "$GITHUB_WORKSPACE/extensions/doujindesu" "$HOME/workspace/zulmanga/extensions/doujindesu"
-          ln -sfn "$ANDROID_HOME" "$HOME/workspace/tools/android-sdk" || true
           mkdir -p "$HOME/workspace/tools"
           ln -sfn "$ANDROID_HOME" "$HOME/workspace/tools/android-sdk"
           cd extensions/doujindesu
@@ -64,4 +65,23 @@ jobs:
           path: extensions/doujindesu/build/unsigned.apk
           if-no-files-found: error
           retention-days: 14
-          
+
+      - name: Publish signed APK to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          published=0
+          for b64 in extensions/doujindesu/release/*.apk.b64; do
+            apk="${b64%.b64}"
+            base64 -d "$b64" > "/tmp/$(basename "$apk")"
+            ls -la "/tmp/$(basename "$apk")"
+            published=1
+          done
+          if [ "$published" = "0" ]; then
+            echo "No signed APK base64 found, skipping publish."
+            exit 0
+          fi
+          gh release view zulmeo-extensions --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create zulmeo-extensions --repo "$GITHUB_REPOSITORY" --title "Zulmeo Extensions" --notes "Ekstensi buatan zulmeo untuk ZulManga / Mihon."
+          gh release upload zulmeo-extensions /tmp/*.apk --repo "$GITHUB_REPOSITORY" --clobber
