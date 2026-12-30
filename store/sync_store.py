@@ -32,6 +32,22 @@ own = []
 if os.path.exists(own_path):
     with open(own_path) as f:
         own = json.load(f)
+# Only merge own entries whose APK is actually downloadable, so the store
+# never points at a missing release asset.
+import urllib.error
+reachable = []
+for e in own:
+    url = e.get("resources", {}).get("apkUrl", "")
+    try:
+        req = urllib.request.Request(url, method="HEAD")
+        with urllib.request.urlopen(req, timeout=30) as r:
+            if r.status == 200:
+                reachable.append(e)
+            else:
+                print(f"own extension skipped (HTTP {r.status}): {e['name']}")
+    except Exception as ex:
+        print(f"own extension skipped (unreachable): {e['name']}: {ex}")
+own = reachable
 if own:
     own_pkgs = {e["packageName"] for e in own}
     own_source_ids = {s["id"] for e in own for s in e.get("sources", [])}
