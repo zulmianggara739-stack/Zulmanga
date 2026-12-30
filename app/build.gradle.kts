@@ -450,3 +450,29 @@ androidComponents {
         it.packaging.resources.excludes.add("META-INF/*.version")
     }
 }
+
+// ZulManga fork: launcher icon PNGs are stored as base64 text in app/icon/
+// (the GitHub connector used to push this fork cannot push binary files)
+// and decoded into res/mipmap-* before resources are processed.
+val decodeLauncherIcon = tasks.register("decodeLauncherIcon") {
+    val iconDir = layout.projectDirectory.dir("icon")
+    val resDir = layout.projectDirectory.dir("src/main/res")
+    inputs.dir(iconDir)
+    doLast {
+        val targets = mapOf(
+            "mdpi" to "mipmap-mdpi/ic_launcher.png",
+            "hdpi" to "mipmap-hdpi/ic_launcher.png",
+            "xhdpi" to "mipmap-xhdpi/ic_launcher.png",
+            "xxhdpi" to "mipmap-xxhdpi/ic_launcher.png",
+            "xxxhdpi" to "mipmap-xxxhdpi/ic_launcher.png",
+            "foreground" to "mipmap-xxxhdpi/ic_launcher_photo.png",
+        )
+        targets.forEach { (name, target) ->
+            val encoded = iconDir.file("$name.png.b64").asFile.readText().replace("\\s".toRegex(), "")
+            val out = resDir.file(target).asFile
+            out.parentFile.mkdirs()
+            out.writeBytes(java.util.Base64.getDecoder().decode(encoded))
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(decodeLauncherIcon) }

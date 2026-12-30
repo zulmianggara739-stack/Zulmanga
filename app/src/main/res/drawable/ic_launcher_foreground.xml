@@ -1,23 +1,4 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-  <!-- Bold Z -->
-  <path
-      android:pathData="M38,26h32v9L50,56h20v9H38v-9l20,-21H38z"
-      android:fillColor="#FFFFFF"/>
-  <!-- Open comic book -->
-  <path
-      android:pathData="M27,74c9,-5 19,-5 27,1c8,-6 18,-6 27,-1v13c-9,-5 -19,-5 -27,1c-8,-6 -18,-6 -27,-1z"
-      android:fillColor="#FFFFFF"/>
-  <path
-      android:pathData="M54,75v13"
-      android:strokeWidth="2.4"
-      android:strokeColor="#C44FD8"/>
-  <path
-      android:pathData="M33,78c5,-2.4 10,-2.8 15,-1.2M60,76.8c5,-1.6 10,-1.2 15,1.2"
-      android:strokeWidth="2"
-      android:strokeColor="#FF7EB6"
-      android:strokeLineCap="round"/>
-</vector>
+<?xml version="1.0" encoding="utf-8"?>
+<bitmap xmlns:android="http://schemas.android.com/apk/res/android"
+    android:src="@mipmap/ic_launcher_photo"
+    android:gravity="fill" />
