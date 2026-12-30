@@ -6,6 +6,7 @@ import mihon.gradle.getCurrentTime
 import mihon.gradle.getLatestCommitCount
 import mihon.gradle.getLatestCommitSha
 import mihon.gradle.getLatestCommitTime
+import mihon.gradle.tasks.DecodeLauncherIconTask
 import mihon.gradle.tasks.ReplaceShortcutsPlaceholderTask
 import java.io.FileInputStream
 import java.util.Properties
@@ -442,33 +443,18 @@ androidComponents {
             shortcutsFile.set(projectDir.resolve("src/main/shortcuts.xml"))
         }
         resSource.addGeneratedSourceDirectory(replaceShortcutsPlaceholderTask) { it.outputDir }
+
+        val decodeLauncherIconTask = tasks.register<DecodeLauncherIconTask>(
+            "decode${variantName}LauncherIcon",
+        ) {
+            iconDir.set(projectDir.resolve("icon"))
+        }
+        resSource.addGeneratedSourceDirectory(decodeLauncherIconTask) { it.outputDir }
     }
 
     onVariants(selector().withFlavor("default" to "standard")) {
         // Only excluding in standard flavor because this breaks
         // Layout Inspector's Compose tree
         it.packaging.resources.excludes.add("META-INF/*.version")
-    }
-}
-
-// ZulManga fork: launcher icon PNGs are stored as base64 text in app/icon/
-// (the GitHub connector used to push this fork cannot push binary files)
-// and decoded into res/mipmap-* at configuration time, before resources
-// are processed.
-run {
-    val targets = mapOf(
-        "mdpi" to "mipmap-mdpi/ic_launcher.png",
-        "hdpi" to "mipmap-hdpi/ic_launcher.png",
-        "xhdpi" to "mipmap-xhdpi/ic_launcher.png",
-        "xxhdpi" to "mipmap-xxhdpi/ic_launcher.png",
-        "xxxhdpi" to "mipmap-xxxhdpi/ic_launcher.png",
-        "foreground" to "mipmap-xxxhdpi/ic_launcher_photo.png",
-    )
-    targets.forEach { (name, target) ->
-        val encoded = layout.projectDirectory.file("icon/$name.png.b64").asFile
-            .readText().replace("\\s".toRegex(), "")
-        val out = layout.projectDirectory.file("src/main/res/$target").asFile
-        out.parentFile.mkdirs()
-        out.writeBytes(java.util.Base64.getDecoder().decode(encoded))
     }
 }
