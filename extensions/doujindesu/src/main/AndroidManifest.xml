@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="id.zulmeo.extension.doujindesu"
-    android:versionCode="106007"
-    android:versionName="1.6.7">
+    android:versionCode="106008"
+    android:versionName="1.6.8">
 
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.INTERNET" />

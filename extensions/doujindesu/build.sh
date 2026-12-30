@@ -27,10 +27,13 @@ fi
 # Drop compile-only stub classes; Mihon provides them at runtime.
 rm -rf "$OUT/classes/eu"
 
+# Host-provided libs (OkHttp, Okio, Kotlin stdlib, RxJava, Jsoup,
+# Injekt, coroutines) are compileOnly: Mihon supplies them at runtime.
+# Packaging our own copies causes VerifyError (duplicate class identity
+# across classloaders), e.g. okhttp3.Headers$Builder not instance of
+# itself. Only our own classes go into the dex.
 "$BT/d8" --lib "$ANDROID_JAR" --output "$OUT/dex" \
-  $(find "$OUT/classes" -name '*.class') \
-  "$TOOLS/kotlinc/lib/kotlin-stdlib.jar" \
-  "$TOOLS/okhttp.jar" "$TOOLS/okio.jar"
+  $(find "$OUT/classes" -name '*.class')
 
 "$BT/aapt2" compile --dir src/main/res -o "$OUT/res.zip"
 "$BT/aapt2" link -o "$OUT/unsigned.apk" \
@@ -50,6 +53,6 @@ PASS=$(grep storePassword ../keystore.properties | cut -d= -f2)
 "$BT/apksigner" sign \
   --ks ../zulmeo-extensions.keystore --ks-key-alias zulmeo \
   --ks-pass "pass:$PASS" --key-pass "pass:$PASS" \
-  --out "$OUT/tachiyomi-id.doujindesu-zulmeo-v1.6.7.apk" "$OUT/aligned.apk"
-"$BT/apksigner" verify --verbose "$OUT/tachiyomi-id.doujindesu-zulmeo-v1.6.7.apk" | head -5
+  --out "$OUT/tachiyomi-id.doujindesu-zulmeo-v1.6.8.apk" "$OUT/aligned.apk"
+"$BT/apksigner" verify --verbose "$OUT/tachiyomi-id.doujindesu-zulmeo-v1.6.8.apk" | head -5
 ls -la "$OUT"/*.apk
