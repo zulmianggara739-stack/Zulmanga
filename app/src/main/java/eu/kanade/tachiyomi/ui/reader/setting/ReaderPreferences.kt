@@ -208,6 +208,14 @@ class ReaderPreferences(
 
     val autoScrollInterval: Preference<Int> = preferenceStore.getInt("pref_reader_auto_scroll_interval", 8)
 
+    // ZulManga: in-reader page translation to Indonesian (ML Kit on-device).
+    val translateAuto: Preference<Boolean> = preferenceStore.getBoolean("pref_reader_translate_auto", false)
+
+    val translateConsented: Preference<Boolean> = preferenceStore.getBoolean(
+        "pref_reader_translate_consented",
+        false,
+    )
+
     // endregion
 
     // region WebGpu

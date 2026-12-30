@@ -38,8 +38,8 @@ android {
     defaultConfig {
         applicationId = "id.zul.zulmanga"
 
-        versionCode = 42
-        versionName = "1.1"
+        versionCode = 43
+        versionName = "1.2"
 
         buildConfigField("boolean", "TELEMETRY_INCLUDED", "${Config.includeTelemetry}")
         buildConfigField("boolean", "UPDATER_ENABLED", "${Config.enableUpdater}")
@@ -320,6 +320,14 @@ dependencies {
 
     // String similarity
     implementation(libs.stringSimilarity)
+
+    // ZulManga in-reader page translation (ML Kit on-device OCR + Translate)
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
+    implementation("com.google.mlkit:text-recognition-korean:16.0.1")
+    implementation("com.google.mlkit:translate:17.0.3")
+    implementation("com.google.mlkit:language-id:17.0.6")
 
     // GraphQL generation
     implementation(libs.apollo)

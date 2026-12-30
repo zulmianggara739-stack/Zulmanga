@@ -62,6 +62,12 @@ internal fun ColumnScope.GeneralPage(viewModel: ReaderSettingsViewModel) {
         pref = viewModel.preferences.showPageNumber,
     )
 
+    // ZulManga: auto-translate each page into Indonesian.
+    CheckboxItem(
+        label = "Terjemahkan otomatis tiap halaman (ke Indonesia)",
+        pref = viewModel.preferences.translateAuto,
+    )
+
     val verticalNavigatorModes by viewModel.preferences.verticalNavigator.collectAsState()
 
     SettingsChipRow(MR.strings.pref_vertical_navigator) {

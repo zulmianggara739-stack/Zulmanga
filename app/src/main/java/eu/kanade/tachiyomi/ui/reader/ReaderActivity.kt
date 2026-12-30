@@ -6,8 +6,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.Toast
@@ -31,6 +35,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -100,6 +105,9 @@ import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderSettingsViewModel
 import eu.kanade.tachiyomi.ui.reader.setting.ReadingMode
+import eu.kanade.tachiyomi.ui.reader.translate.PageTranslator
+import eu.kanade.tachiyomi.ui.reader.translate.TranslatedBubble
+import eu.kanade.tachiyomi.ui.reader.translate.TranslationOverlay
 import eu.kanade.tachiyomi.ui.reader.viewer.LocalPageColorFilter
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerEasing
@@ -133,6 +141,7 @@ import tachiyomi.core.common.util.system.logcat
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.screens.LoadingScreen
 import tachiyomi.presentation.core.util.collectAsState
+import kotlin.coroutines.resume
 import kotlin.time.Duration.Companion.seconds
 
 class ReaderActivity : BaseActivity() {
@@ -167,6 +176,11 @@ class ReaderActivity : BaseActivity() {
     private val windowInsetsController by lazy { WindowInsetsControllerCompat(window, window.decorView) }
 
     private var isLoadingViewer by mutableStateOf(false)
+
+    // ZulManga page translation state.
+    private var translatedBubbles by mutableStateOf<List<TranslatedBubble>>(emptyList())
+    private var isTranslating by mutableStateOf(false)
+    private var showTranslateConsent by mutableStateOf(false)
 
     /**
      * Viewer used to display the pages (pager, webtoon, ...).
@@ -308,7 +322,50 @@ class ReaderActivity : BaseActivity() {
 
                 ReaderNavigationOverlay(state = navigationOverlayState)
 
+                // ZulManga: translated bubbles sit inside the original balloons.
+                if (translatedBubbles.isNotEmpty()) {
+                    TranslationOverlay(bubbles = translatedBubbles)
+                }
+                if (isTranslating) {
+                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                }
+
+                val translateAuto by readerPreferences.translateAuto.collectAsState()
+                LaunchedEffect(state.currentPage) {
+                    translatedBubbles = emptyList()
+                    if (translateAuto && readerPreferences.translateConsented.get()) {
+                        delay(700)
+                        translateCurrentPage()
+                    }
+                }
+
                 AppBars(state = state)
+            }
+
+            if (showTranslateConsent) {
+                AlertDialog(
+                    onDismissRequest = { showTranslateConsent = false },
+                    title = { Text("Terjemahkan halaman ini?") },
+                    text = {
+                        Text(
+                            "Teks komik dibaca dan diterjemahkan ke Bahasa Indonesia langsung di HP. " +
+                                "Pertama kali, model bahasa diunduh sekali (sekitar 30 MB per bahasa), " +
+                                "setelah itu bisa offline.",
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                readerPreferences.translateConsented.set(true)
+                                showTranslateConsent = false
+                                translateCurrentPage()
+                            },
+                        ) { Text("Lanjut") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showTranslateConsent = false }) { Text("Batal") }
+                    },
+                )
             }
 
             if (state.isLoadingAdjacentChapter) {
@@ -749,8 +806,69 @@ class ReaderActivity : BaseActivity() {
                 menuToggleToast?.cancel()
                 menuToggleToast = toast(if (enabled) MR.strings.on else MR.strings.off)
             },
+            onClickTranslate = ::onClickTranslate,
             onClickSettings = viewModel::openSettingsDialog,
         )
+    }
+
+    /** ZulManga: toggles Indonesian translation of the page on screen. */
+    private fun onClickTranslate() {
+        if (translatedBubbles.isNotEmpty()) {
+            translatedBubbles = emptyList()
+            return
+        }
+        if (!readerPreferences.translateConsented.get()) {
+            showTranslateConsent = true
+            return
+        }
+        translateCurrentPage()
+    }
+
+    private fun translateCurrentPage() {
+        if (isTranslating) return
+        // Hide the bars first so they are not part of the captured page.
+        setMenuVisibility(false)
+        isTranslating = true
+        lifecycleScope.launch {
+            delay(400)
+            val bitmap = captureWindow()
+            if (bitmap == null) {
+                isTranslating = false
+                toast("Gagal mengambil gambar halaman")
+                return@launch
+            }
+            val bubbles = try {
+                PageTranslator.translatePage(bitmap)
+            } catch (e: Exception) {
+                emptyList()
+            }
+            isTranslating = false
+            if (bubbles.isEmpty()) {
+                toast("Tidak ada teks yang terbaca di halaman ini")
+            } else {
+                translatedBubbles = bubbles
+            }
+        }
+    }
+
+    private suspend fun captureWindow(): Bitmap? {
+        val decor = window.decorView
+        if (decor.width <= 0 || decor.height <= 0) return null
+        val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
+        return kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+            PixelCopy.request(
+                window,
+                bitmap,
+                { result ->
+                    if (result == PixelCopy.SUCCESS) {
+                        continuation.resume(bitmap)
+                    } else {
+                        continuation.resume(null)
+                    }
+                },
+                Handler(Looper.getMainLooper()),
+            )
+        }
     }
 
     /**
