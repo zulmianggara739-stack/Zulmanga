@@ -37,8 +37,8 @@ android {
     defaultConfig {
         applicationId = "id.zul.zulmanga"
 
-        versionCode = 41
-        versionName = "1.0"
+        versionCode = 42
+        versionName = "1.1"
 
         buildConfigField("boolean", "TELEMETRY_INCLUDED", "${Config.includeTelemetry}")
         buildConfigField("boolean", "UPDATER_ENABLED", "${Config.enableUpdater}")
