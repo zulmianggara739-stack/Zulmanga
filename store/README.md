@@ -10,4 +10,4 @@ apps can verify them. Credit for the extensions belongs to Keiyoushi and the
 extension authors.
 
 Store index URL:
-https://raw.githubusercontent.com/zulmianggara739-stack/Zulmanga/main/store/index.json
+https://cdn.jsdelivr.net/gh/zulmianggara739-stack/Zulmanga@main/store/index.json
