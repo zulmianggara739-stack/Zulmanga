@@ -476,3 +476,7 @@ val decodeLauncherIcon = tasks.register("decodeLauncherIcon") {
     }
 }
 tasks.named("preBuild") { dependsOn(decodeLauncherIcon) }
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Resources") }
+    .configureEach { dependsOn(decodeLauncherIcon) }
+tasks.matching { it.name.startsWith("process") && it.name.endsWith("Resources") }
+    .configureEach { dependsOn(decodeLauncherIcon) }
