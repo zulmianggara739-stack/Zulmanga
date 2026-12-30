@@ -17,6 +17,7 @@ abstract class HttpSource {
     abstract val baseUrl: String
     open val supportsLatest: Boolean = false
     open val versionId: Int = 1
+    open fun getFilterList(): FilterList = FilterList()
     val headers: Headers by lazy { headersBuilder().build() }
     protected open fun headersBuilder(): Headers.Builder = Headers.Builder()
     protected open fun popularMangaRequest(page: Int): Request = throw UnsupportedOperationException()

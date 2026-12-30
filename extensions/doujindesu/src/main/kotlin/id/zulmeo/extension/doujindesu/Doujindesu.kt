@@ -3,6 +3,7 @@
 // Mihon extension API 1.6 (Apache-2.0, mihonapp/mihon).
 package id.zulmeo.extension.doujindesu
 
+import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
@@ -50,17 +51,82 @@ class Doujindesu : HttpSource() {
 
     override fun latestUpdatesParse(response: Response): MangasPage = mangaListParse(response)
 
-    override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request =
-        mangaListRequest(page = page, sort = "latest_chapter", search = query.ifBlank { null })
+    override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
+        var sort = "latest_chapter"
+        var status: String? = null
+        var type: String? = null
+        var genre: String? = null
+        filters.forEach { filter ->
+            when (filter) {
+                is SortFilter -> sort = SORT_VALUES[filter.state]
+                is StatusFilter -> status = STATUS_VALUES[filter.state]
+                is TypeFilter -> type = TYPE_VALUES[filter.state]
+                is GenreFilter -> genre = filter.state
+                    .filter { it.state }
+                    .joinToString(",") { it.slug }
+                    .ifBlank { null }
+                else -> {}
+            }
+        }
+        return mangaListRequest(
+            page = page,
+            sort = sort,
+            search = query.ifBlank { null },
+            status = status,
+            type = type,
+            genre = genre,
+        )
+    }
+
+    override fun getFilterList(): FilterList = FilterList(
+        SortFilter(),
+        StatusFilter(),
+        TypeFilter(),
+        GenreFilter(),
+    )
+
+    private class SortFilter : Filter.Select<String>(
+        "Urutkan",
+        arrayOf("Chapter terbaru", "Terpopuler", "Rating tertinggi"),
+    )
+
+    private class StatusFilter : Filter.Select<String>(
+        "Status",
+        arrayOf("Semua", "Ongoing", "Completed", "Hiatus"),
+    )
+
+    private class TypeFilter : Filter.Select<String>(
+        "Tipe",
+        arrayOf("Semua", "Manga", "Manhwa", "Manhua", "Doujinshi"),
+    )
+
+    private class GenreCheckBox(name: String, val slug: String) : Filter.CheckBox(name)
+
+    private class GenreFilter : Filter.Group<GenreCheckBox>(
+        "Genre",
+        GENRES.map { (name, slug) -> GenreCheckBox(name, slug) },
+    )
 
     override fun searchMangaParse(response: Response): MangasPage = mangaListParse(response)
 
-    private fun mangaListRequest(page: Int, sort: String, search: String? = null): Request {
+    private fun mangaListRequest(
+        page: Int,
+        sort: String,
+        search: String? = null,
+        status: String? = null,
+        type: String? = null,
+        genre: String? = null,
+    ): Request {
         val url = "$baseUrl/api/manga".toHttpUrl().newBuilder()
             .addQueryParameter("limit", PAGE_SIZE.toString())
             .addQueryParameter("offset", ((page - 1) * PAGE_SIZE).toString())
             .addQueryParameter("sort", sort)
-            .apply { if (search != null) addQueryParameter("search", search) }
+            .apply {
+                if (search != null) addQueryParameter("search", search)
+                if (status != null) addQueryParameter("status", status)
+                if (type != null) addQueryParameter("type", type)
+                if (genre != null) addQueryParameter("genre", genre)
+            }
             .build()
         return Request.Builder().url(url).headers(headers).build()
     }
@@ -232,6 +298,166 @@ class Doujindesu : HttpSource() {
 
     companion object {
         private const val PAGE_SIZE = 24
+        private val SORT_VALUES = arrayOf("latest_chapter", "views", "rating")
+        private val STATUS_VALUES = arrayOf<String?>(null, "publishing", "completed", "hiatus")
+        private val TYPE_VALUES = arrayOf<String?>(null, "manga", "manhwa", "manhua", "doujinshi")
+        // Genre list from GET /api/genres, verified live 2026-12-31.
+        private val GENRES = listOf(
+            "Humilation" to "humilation",
+            "Age Progression" to "age-progression",
+            "Age Regression" to "age-regression",
+            "Ahegao" to "ahegao",
+            "All The Way Through" to "all-the-way-through",
+            "Amputee" to "amputee",
+            "Anal" to "anal",
+            "Anorexia" to "anorexia",
+            "Apron" to "apron",
+            "Artist CG" to "artist-cg",
+            "Aunt" to "aunt",
+            "Bald" to "bald",
+            "Bestiality" to "bestiality",
+            "Big Ass" to "big-ass",
+            "Big Breast" to "big-breast",
+            "Big Penis" to "big-penis",
+            "Bike Shorts" to "bike-shorts",
+            "Bikini" to "bikini",
+            "Birth" to "birth",
+            "Bisexual" to "bisexual",
+            "Blackmail" to "blackmail",
+            "Blindfold" to "blindfold",
+            "Bloomers" to "bloomers",
+            "Blowjob" to "blowjob",
+            "Body Swap" to "body-swap",
+            "Bodysuit" to "bodysuit",
+            "Bondage" to "bondage",
+            "Business Suit" to "business-suit",
+            "Cheating" to "cheating",
+            "Collar" to "collar",
+            "Condom" to "condom",
+            "Cousin" to "cousin",
+            "Crossdressing" to "crossdressing",
+            "Cunnilingus" to "cunnilingus",
+            "Dark Skin" to "dark-skin",
+            "Daughter" to "daughter",
+            "Defloration" to "defloration",
+            "Demon" to "demon",
+            "Demon Girl" to "demon-girl",
+            "Dick Growth" to "dick-growth",
+            "DILF" to "dilf",
+            "Double Penetration" to "double-penetration",
+            "Drugs" to "drugs",
+            "Drunk" to "drunk",
+            "Elf" to "elf",
+            "Emotionless Sex" to "emotionless-sex",
+            "Exhibitionism" to "exhibitionism",
+            "Eyepatch" to "eyepatch",
+            "Females Only" to "females-only",
+            "Femdom" to "femdom",
+            "Filming" to "filming",
+            "Fingerin" to "fingerin",
+            "Fingering" to "fingering",
+            "Foot" to "foot",
+            "Footjob" to "footjob",
+            "Full Color" to "full-color",
+            "Furry" to "furry",
+            "Futanari" to "futanari",
+            "Garter Belt" to "garter-belt",
+            "Gender Bender" to "gender-bender",
+            "Ghost" to "ghost",
+            "Glasses" to "glasses",
+            "Group" to "group",
+            "Guro" to "guro",
+            "Gyaru" to "gyaru",
+            "Hairy" to "hairy",
+            "Handjob" to "handjob",
+            "Harem" to "harem",
+            "Horns" to "horns",
+            "Huge Breast" to "huge-breast",
+            "Huge Breastm Condom" to "huge-breastm-condom",
+            "Huge Penis" to "huge-penis",
+            "Humiliation" to "humiliation",
+            "Impregnation" to "impregnation",
+            "Incest" to "incest",
+            "Inflation" to "inflation",
+            "Insect" to "insect",
+            "Inseki" to "inseki",
+            "Inverted Nipples" to "inverted-nipples",
+            "Invisible" to "invisible",
+            "Kemomi" to "kemomi",
+            "Kemomimi" to "kemomimi",
+            "Kimono" to "kimono",
+            "Lactation" to "lactation",
+            "Leotard" to "leotard",
+            "Lingerie" to "lingerie",
+            "Loli" to "loli",
+            "Lolipai" to "lolipai",
+            "Maid" to "maid",
+            "Males Only" to "males-only",
+            "Masturbation" to "masturbation",
+            "Miko" to "miko",
+            "MILF" to "milf",
+            "Mind Break" to "mind-break",
+            "Mind Control" to "mind-control",
+            "Minigirl" to "minigirl",
+            "Miniguy" to "miniguy",
+            "Monster" to "monster",
+            "Monster Girl" to "monster-girl",
+            "Mother" to "mother",
+            "Multi-work Series" to "multi-work-series",
+            "Muscle" to "muscle",
+            "Musscle" to "musscle",
+            "Nakadashi" to "nakadashi",
+            "Necrophilia" to "necrophilia",
+            "Netorare" to "netorare",
+            "Niece" to "niece",
+            "Nipple Fuck" to "nipple-fuck",
+            "Nurse" to "nurse",
+            "Old Man" to "old-man",
+            "Oyakodon" to "oyakodon",
+            "Paizuri" to "paizuri",
+            "Pantyhose" to "pantyhose",
+            "Possession" to "possession",
+            "Pregnant" to "pregnant",
+            "Prostitution" to "prostitution",
+            "Rape" to "rape",
+            "Rimjob" to "rimjob",
+            "Scat" to "scat",
+            "School Uniform" to "school-uniform",
+            "Sex Toys" to "sex-toys",
+            "Shemale" to "shemale",
+            "Shota" to "shota",
+            "Sister" to "sister",
+            "Sleeping" to "sleeping",
+            "Slime" to "slime",
+            "Small Breast" to "small-breast",
+            "Snuff" to "snuff",
+            "Sole Female" to "sole-female",
+            "Sole Male" to "sole-male",
+            "Stocking" to "stocking",
+            "Story Arc" to "story-arc",
+            "Sumata" to "sumata",
+            "Sweating" to "sweating",
+            "Swimsuit" to "swimsuit",
+            "Tanlines" to "tanlines",
+            "Tanliness" to "tanliness",
+            "Teacher" to "teacher",
+            "Tentacles" to "tentacles",
+            "Tomboy" to "tomboy",
+            "Tomgirl" to "tomgirl",
+            "Torture" to "torture",
+            "Twins" to "twins",
+            "Twintails" to "twintails",
+            "Uncensored" to "uncensored",
+            "Uncesored" to "uncesored",
+            "Unusual Pupils" to "unusual-pupils",
+            "Virginity" to "virginity",
+            "Webtoon" to "webtoon",
+            "Widow" to "widow",
+            "X-Ray" to "x-ray",
+            "Yandere" to "yandere",
+            "Yaoi" to "yaoi",
+            "Yuri" to "yuri"
+        )
         private const val APP_SECRET = "dfdf72051dbfdc7d76889ebd31324e74"
         private const val SALT =
             "doujindesu-scrapers-cannot-read-this-super-secret-salt-2026-v2"

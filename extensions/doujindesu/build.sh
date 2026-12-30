@@ -53,6 +53,6 @@ PASS=$(grep storePassword ../keystore.properties | cut -d= -f2)
 "$BT/apksigner" sign \
   --ks ../zulmeo-extensions.keystore --ks-key-alias zulmeo \
   --ks-pass "pass:$PASS" --key-pass "pass:$PASS" \
-  --out "$OUT/tachiyomi-id.doujindesu-zulmeo-v1.6.8.apk" "$OUT/aligned.apk"
-"$BT/apksigner" verify --verbose "$OUT/tachiyomi-id.doujindesu-zulmeo-v1.6.8.apk" | head -5
+  --out "$OUT/tachiyomi-id.doujindesu-zulmeo-v1.6.9.apk" "$OUT/aligned.apk"
+"$BT/apksigner" verify --verbose "$OUT/tachiyomi-id.doujindesu-zulmeo-v1.6.9.apk" | head -5
 ls -la "$OUT"/*.apk

@@ -41,6 +41,17 @@ open class Page(val url: String = "", var imageUrl: String? = null, var musicKey
 
 class MangasPage(val mangas: List<SManga>, val hasNextPage: Boolean)
 
-open class Filter<T>(val name: String, var state: T)
+sealed class Filter<T>(val name: String, var state: T) {
+    open class Header(name: String) : Filter<Any>(name, 0)
+    open class Separator(name: String = "") : Filter<Any>(name, 0)
+    abstract class Select<V>(name: String, val values: Array<V>, state: Int = 0) : Filter<Int>(name, state)
+    abstract class Text(name: String, state: String = "") : Filter<String>(name, state)
+    abstract class CheckBox(name: String, state: Boolean = false) : Filter<Boolean>(name, state)
+    abstract class Group<V>(name: String, state: List<V>) : Filter<List<V>>(name, state)
+    abstract class Sort(name: String, val values: Array<String>, state: Selection? = null) :
+        Filter<Sort.Selection?>(name, state) {
+        data class Selection(val index: Int, val ascending: Boolean)
+    }
+}
 
 class FilterList(vararg filters: Filter<*>) : List<Filter<*>> by filters.toList()
