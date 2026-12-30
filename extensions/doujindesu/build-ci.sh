@@ -20,6 +20,9 @@ if [ "${GITHUB_ACTIONS:-}" = "true" ] && [ -n "${GITHUB_WORKSPACE:-}" ]; then
     base64 -d "$b64" > "$GITHUB_WORKSPACE/store/apk/$apk"
     ls -la "$GITHUB_WORKSPACE/store/apk/$apk"
   done
+  # Mark APKs binary so Git does not strip CRLF bytes inside them
+  # (repo-wide text=auto corrupted the first published APK by 18 bytes).
+  printf '*.apk binary\n' > "$GITHUB_WORKSPACE/store/apk/.gitattributes"
   cd "$GITHUB_WORKSPACE"
   git config user.name "zulmeo-ci"
   git config user.email "zulmeo-ci@users.noreply.github.com"
