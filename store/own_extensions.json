@@ -3,7 +3,7 @@
     "name": "Doujindesu",
     "packageName": "id.zulmeo.extension.doujindesu",
     "resources": {
-      "apkUrl": "https://github.com/zulmianggara739-stack/Zulmanga/releases/download/zulmeo-extensions/tachiyomi-id.doujindesu-zulmeo-v1.6.7.apk",
+      "apkUrl": "https://cdn.jsdelivr.net/gh/zulmianggara739-stack/Zulmanga@main/store/apk/tachiyomi-id.doujindesu-zulmeo-v1.6.7.apk",
       "iconUrl": "https://pic.desu.xxx/content/web/1217a30e-c660-4212-9d80-548df7aa166d.webp",
       "jarUrl": null
     },
