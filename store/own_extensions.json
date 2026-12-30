@@ -3,13 +3,13 @@
     "name": "Doujindesu",
     "packageName": "id.zulmeo.extension.doujindesu",
     "resources": {
-      "apkUrl": "https://cdn.jsdelivr.net/gh/zulmianggara739-stack/Zulmanga@main/store/apk/tachiyomi-id.doujindesu-zulmeo-v1.6.8.apk",
+      "apkUrl": "https://cdn.jsdelivr.net/gh/zulmianggara739-stack/Zulmanga@main/store/apk/tachiyomi-id.doujindesu-zulmeo-v1.6.9.apk",
       "iconUrl": "https://pic.desu.xxx/content/web/1217a30e-c660-4212-9d80-548df7aa166d.webp",
       "jarUrl": null
     },
     "extensionLib": "1.6",
-    "versionCode": "106008",
-    "versionName": "1.6.8",
+    "versionCode": "106009",
+    "versionName": "1.6.9",
     "contentWarning": "CONTENT_WARNING_NSFW",
     "sources": [
       {
