@@ -1,0 +1,88 @@
+name: Build ZulManga
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/build-zulmanga.yml'
+      - 'app/**'
+      - 'core/**'
+      - 'data/**'
+      - 'domain/**'
+      - 'gradle/**'
+      - 'i18n/**'
+      - 'presentation-core/**'
+      - 'presentation-widget/**'
+      - 'source-api/**'
+      - 'source-local/**'
+      - 'telemetry/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-zulmanga-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ZulManga APK (unsigned for local signing)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          java-version-file: .github/.java-version
+          distribution: temurin
+
+      - name: Install Android SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-37" \
+            "build-tools;37.0.0" \
+            "ndk;29.0.14206865"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+
+      # No keystore in CI on purpose: the release APK is built with the
+      # default debug signing config and re-signed locally with the stable
+      # ZulManga keystore before delivery. Never commit keystore.properties
+      # or *.keystore to this repository.
+      - name: Build release APK
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Collect APK
+        run: |
+          mkdir -p out
+          find app/build/outputs/apk/release -name '*.apk' -print
+          APK=$(find app/build/outputs/apk/release -name '*universal*.apk' | head -1)
+          if [ -z "$APK" ]; then APK=$(find app/build/outputs/apk/release -name '*.apk' | head -1); fi
+          cp -v "$APK" out/ZulManga-ci.apk
+          ls -la out
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zulmanga-apk
+          path: out/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish APK to release for download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view zulmanga-ci --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create zulmanga-ci --repo "$GITHUB_REPOSITORY" --title "ZulManga CI build" --notes "Automated ZulManga APK build (re-signed locally before delivery)."
+          gh release upload zulmanga-ci out/*.apk --repo "$GITHUB_REPOSITORY" --clobber
