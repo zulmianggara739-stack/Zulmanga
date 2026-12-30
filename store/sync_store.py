@@ -20,6 +20,29 @@ exts = data["extensionList"]["extensions"]
 nsfw = [e for e in exts if e.get("contentWarning") == "CONTENT_WARNING_NSFW"]
 assert len(nsfw) > 100, f"suspicious NSFW count {len(nsfw)}"
 
+# Merge zulmeo's own extensions (store/own_extensions.json next to this
+# script, or OWN_EXTENSIONS env path). Own entries replace Keiyoushi entries
+# with the same packageName or same source id, and survive daily syncs.
+import os
+own_path = os.environ.get(
+    "OWN_EXTENSIONS",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "own_extensions.json"),
+)
+own = []
+if os.path.exists(own_path):
+    with open(own_path) as f:
+        own = json.load(f)
+if own:
+    own_pkgs = {e["packageName"] for e in own}
+    own_source_ids = {s["id"] for e in own for s in e.get("sources", [])}
+    nsfw = [
+        e for e in nsfw
+        if e["packageName"] not in own_pkgs
+        and not own_source_ids.intersection(s["id"] for s in e.get("sources", []))
+    ]
+    nsfw = own + nsfw
+    print(f"own extensions merged: {[e['name'] for e in own]}")
+
 store = {
     "name": "Zulmeo Extensions",
     "badgeLabel": "ZUL",

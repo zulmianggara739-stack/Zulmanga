@@ -1,0 +1,23 @@
+[
+  {
+    "name": "Doujindesu",
+    "packageName": "id.zulmeo.extension.doujindesu",
+    "resources": {
+      "apkUrl": "https://github.com/zulmianggara739-stack/Zulmanga/releases/download/zulmeo-extensions/tachiyomi-id.doujindesu-zulmeo-v1.6.7.apk",
+      "iconUrl": "https://pic.desu.xxx/content/web/1217a30e-c660-4212-9d80-548df7aa166d.webp",
+      "jarUrl": null
+    },
+    "extensionLib": "1.6",
+    "versionCode": "106007",
+    "versionName": "1.6.7",
+    "contentWarning": "CONTENT_WARNING_NSFW",
+    "sources": [
+      {
+        "id": "7704282043609669342",
+        "name": "Doujindesu",
+        "language": "id",
+        "homeUrl": "https://doujin.desu.xxx"
+      }
+    ]
+  }
+]
