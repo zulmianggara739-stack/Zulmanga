@@ -195,6 +195,9 @@ class ReaderActivity : BaseActivity() {
     private var chapterBubbles by mutableStateOf<Map<Int, List<TranslatedBubble>>>(emptyMap())
     private var chapterTranslateProgress by mutableStateOf<String?>(null)
     private var translateHidden by mutableStateOf(false)
+    // v1.17: overlay hidden during screen capture so OCR does not read
+    // our own translation back in (duplicate/garbage bubbles).
+    private var hideOverlayForCapture by mutableStateOf(false)
     private var chapterTranslateJob: kotlinx.coroutines.Job? = null
     // v1.15 capture overlay anchor: screen-coord bubbles + page top at
     // capture time; remapped by scroll delta so they stay in the bubble.
@@ -347,7 +350,7 @@ class ReaderActivity : BaseActivity() {
                 ReaderNavigationOverlay(state = navigationOverlayState)
 
                 // ZulManga: translated bubbles sit inside the original balloons.
-                if (translatedBubbles.isNotEmpty() && !translateHidden) {
+                if (translatedBubbles.isNotEmpty() && !translateHidden && !hideOverlayForCapture) {
                     TranslationOverlay(bubbles = translatedBubbles)
                 }
                 chapterTranslateProgress?.takeIf { !hideProgressChip }?.let { progress ->
@@ -374,36 +377,31 @@ class ReaderActivity : BaseActivity() {
                 val currentPageIndex = (state.currentPage - 1).coerceAtLeast(0)
                 LaunchedEffect(currentPageIndex, chapterBubbles, translateHidden) {
                     while (true) {
+                        // v1.17: merge capture bubbles (accurate on screen)
+                        // with chapter bubbles (below the fold), deduped by
+                        // bounds+text so the same balloon never shows twice.
+                        val merged = mutableListOf<TranslatedBubble>()
                         if (capturePageIndex == currentPageIndex && captureBubbles.isNotEmpty()) {
                             val rect = findVisiblePageRect()
                             val anchor = captureAnchorTop
                             if (rect != null && anchor != null) {
                                 val dy = rect.top - anchor
-                                translatedBubbles = captureBubbles.map { b ->
+                                merged += captureBubbles.map { b ->
                                     b.copy(rect = android.graphics.RectF(b.rect.left, b.rect.top + dy, b.rect.right, b.rect.bottom + dy))
                                 }
-                                translatedBubblesPage = currentPageIndex
                             }
-                        } else {
-                        val relative = chapterBubbles[currentPageIndex]
-                        if (relative != null) {
-                            if (relative.isEmpty()) {
-                                if (translatedBubblesPage == currentPageIndex) {
-                                    translatedBubbles = emptyList()
-                                    translatedBubblesPage = -1
-                                }
-                            } else {
-                                mapChapterBubbles(relative)?.let {
-                                    translatedBubbles = it
-                                    translatedBubblesPage = currentPageIndex
-                                }
-                            }
-                        } else if (translatedBubblesPage != currentPageIndex) {
-                            // Stale overlay from another page (e.g. capture
-                            // fallback on the credits page) must not stick
-                            // while scrolling.
-                            translatedBubbles = emptyList()
                         }
+                        chapterBubbles[currentPageIndex]?.takeIf { it.isNotEmpty() }?.let { relative ->
+                            mapChapterBubbles(relative)?.let { merged += it }
+                        }
+                        if (merged.isNotEmpty()) {
+                            translatedBubbles = dedupeBubbles(merged)
+                            translatedBubblesPage = currentPageIndex
+                        } else if (translatedBubblesPage != currentPageIndex ||
+                            chapterBubbles[currentPageIndex]?.isEmpty() == true
+                        ) {
+                            translatedBubbles = emptyList()
+                            translatedBubblesPage = -1
                         }
                         // Remap every frame so the overlay stays anchored
                         // to its bubble on the page while scrolling, instead
@@ -455,8 +453,8 @@ class ReaderActivity : BaseActivity() {
                             val capturedTop = lastCaptureScrollTop
                             val needCapture = page != lastCapturePageIndex ||
                                 capturedTop == null || top == null ||
-                                kotlin.math.abs(top - capturedTop) > 120f
-                            if (stableMs >= 600 && needCapture) {
+                                kotlin.math.abs(top - capturedTop) > 80f
+                            if (stableMs >= 450 && needCapture) {
                                 stableMs = 0
                                 translateCurrentPage()
                             }
@@ -979,8 +977,8 @@ class ReaderActivity : BaseActivity() {
             // waited up to 60 s per page for its stream BEFORE launching,
             // so one slow source froze progress at 0/N). Each page has a
             // hard timeout and always increments progress, even on failure.
-            val stats = ChapterTranslateStats()
-            val semaphore = Semaphore(4)
+            val stats = ChapterTranslateStats(pages.size - order.size)
+            val semaphore = Semaphore(6)
             chapterTranslateProgress = "Menerjemahkan chapter ${pages.size - order.size}/${pages.size}"
             coroutineScope {
                 val jobs = order.map { index ->
@@ -1000,19 +998,19 @@ class ReaderActivity : BaseActivity() {
                                 // Wait briefly for the cached stream, then
                                 // fall back to downloading imageUrl directly.
                                 var waited = 0
-                                while (page.stream == null && waited < 60 &&
+                                while (page.stream == null && waited < 40 &&
                                     page.status.javaClass.simpleName != "Error"
                                 ) {
                                     delay(100)
                                     waited++
                                 }
                                 loadJob.cancel()
-                                val bitmap = withTimeoutOrNull(30_000) {
+                                val bitmap = withTimeoutOrNull(20_000) {
                                     loadPageBitmap(page)
                                 }
                                 if (bitmap != null) {
                                     stats.loaded(bitmap.width, bitmap.height)
-                                    val result = withTimeoutOrNull(45_000) {
+                                    val result = withTimeoutOrNull(35_000) {
                                         PageTranslator.translatePage(bitmap)
                                     }
                                     if (result != null) {
@@ -1101,8 +1099,8 @@ class ReaderActivity : BaseActivity() {
     }
 
     /** Thread-safe counters for the parallel chapter translation job. */
-    private class ChapterTranslateStats {
-        private val doneCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private class ChapterTranslateStats(initialDone: Int = 0) {
+        private val doneCount = java.util.concurrent.atomic.AtomicInteger(initialDone)
         private val totalBubbles = java.util.concurrent.atomic.AtomicInteger(0)
         private val loadedPages = java.util.concurrent.atomic.AtomicInteger(0)
         private val failedPages = java.util.concurrent.atomic.AtomicInteger(0)
@@ -1236,20 +1234,43 @@ class ReaderActivity : BaseActivity() {
         return best
     }
 
+    /** v1.17: drop duplicate overlays (same bounds overlap or same text). */
+    private fun dedupeBubbles(list: List<TranslatedBubble>): List<TranslatedBubble> {
+        fun norm(t: String) = t.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
+        val kept = mutableListOf<TranslatedBubble>()
+        for (b in list) {
+            val dup = kept.any { k ->
+                val inter = android.graphics.RectF(k.rect)
+                val overlaps = inter.intersect(b.rect) &&
+                    inter.width() * inter.height() >
+                    0.30f * minOf(k.rect.width() * k.rect.height(), b.rect.width() * b.rect.height())
+                val sameText = norm(k.translated) == norm(b.translated) ||
+                    norm(k.original) == norm(b.original)
+                val near = kotlin.math.abs(k.rect.centerX() - b.rect.centerX()) < 90f &&
+                    kotlin.math.abs(k.rect.centerY() - b.rect.centerY()) < 90f
+                overlaps || (sameText && near)
+            }
+            if (!dup) kept += b
+        }
+        return kept
+    }
+
     private fun translateCurrentPage() {
         if (isTranslating) return
         // Hide the bars first so they are not part of the captured page.
         setMenuVisibility(false)
         hideProgressChip = true
+        hideOverlayForCapture = true
         isTranslating = true
         val capturePage = (viewModel.state.value.currentPage - 1).coerceAtLeast(0)
         val pageRectAtCapture = findVisiblePageRect()
         lastCaptureScrollTop = pageRectAtCapture?.top
         lastCapturePageIndex = capturePage
         lifecycleScope.launch {
-            delay(50)
+            delay(140)
             val full = captureWindow()
             hideProgressChip = false
+            hideOverlayForCapture = false
             if (full == null) {
                 isTranslating = false
                 toast("Gagal mengambil gambar halaman")
@@ -1307,10 +1328,23 @@ class ReaderActivity : BaseActivity() {
             } else if (capturePage ==
                 (viewModel.state.value.currentPage - 1).coerceAtLeast(0)
             ) {
-                captureBubbles = bubbles
+                // v1.17: merge with previous capture of same page (shifted
+                // into the new anchor frame) instead of replacing, so
+                // bubbles above/below stay translated while scrolling.
+                val newAnchor = findVisiblePageRect()?.top
+                val oldAnchor = captureAnchorTop
+                val previous = if (capturePageIndex == capturePage && oldAnchor != null && newAnchor != null) {
+                    val dy = newAnchor - oldAnchor
+                    captureBubbles.map { b ->
+                        b.copy(rect = android.graphics.RectF(b.rect.left, b.rect.top + dy, b.rect.right, b.rect.bottom + dy))
+                    }
+                } else {
+                    emptyList()
+                }
+                captureBubbles = dedupeBubbles(bubbles + previous)
                 capturePageIndex = capturePage
-                captureAnchorTop = findVisiblePageRect()?.top
-                translatedBubbles = bubbles
+                captureAnchorTop = newAnchor
+                translatedBubbles = captureBubbles
                 translatedBubblesPage = capturePage
             }
         }

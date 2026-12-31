@@ -123,7 +123,7 @@ object PageTranslator {
                     group.sortedWith(compareBy<OcrBlock> { it.rect.top }.thenBy { it.rect.left })
                 }
                 val joiner = if (vertical) "" else " "
-                OcrBlock(rect, ordered.joinToString(joiner) { it.text.trim() }, vertical)
+                OcrBlock(rect, cleanOcrText(ordered.joinToString(joiner) { it.text.trim() }), vertical)
             }
             .filter { isLikelyDialogue(it, scaled.width, scaled.height) }
 
@@ -145,9 +145,10 @@ object PageTranslator {
                 translated = translated,
             )
         }
-        diag.append(" hasil ${result.size} via $lastTranslateRoute")
-        if (result.isNotEmpty()) cache.put(key, result)
-        TranslateResult(result, diag.toString(), blocks.size, bubbles.size, lastOcrError)
+        val dedupedResult = dedupeResultBubbles(result)
+        diag.append(" hasil ${dedupedResult.size} via $lastTranslateRoute")
+        if (dedupedResult.isNotEmpty()) cache.put(key, dedupedResult)
+        TranslateResult(dedupedResult, diag.toString(), blocks.size, bubbles.size, lastOcrError)
     }
 
     /**
@@ -389,8 +390,41 @@ object PageTranslator {
         return blocks.indices.groupBy { find(it) }.values.map { indexes -> indexes.map { blocks[it] } }
     }
 
+    /** v1.17: strip page-indicator / hash garbage OCR tokens. */
+    private fun cleanOcrText(text: String): String {
+        return text.split(Regex("\\s+")).filter { token ->
+            val w = token.trim('.', ',', '!', '?')
+            !w.matches(Regex("\\d+/\\d+")) &&
+                !w.matches(Regex("(?i)(?=.*\\d)[0-9a-f]{5,}")) &&
+                !w.matches(Regex("(?i)\\d+[a-z]{2,}\\d*")) &&
+                !w.matches(Regex("(?i)[a-z]*\\d+[a-z]+\\d+"))
+        }.joinToString(" ").trim()
+    }
+
+    private fun dedupeResultBubbles(list: List<TranslatedBubble>): List<TranslatedBubble> {
+        fun norm(s: String) = s.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
+        val kept = mutableListOf<TranslatedBubble>()
+        for (b in list) {
+            val dup = kept.any { k ->
+                val inter = RectF(k.rect)
+                val overlaps = inter.intersect(b.rect) &&
+                    inter.width() * inter.height() >
+                    0.30f * min(k.rect.width() * k.rect.height(), b.rect.width() * b.rect.height())
+                overlaps || (norm(k.original) == norm(b.original) &&
+                    kotlin.math.abs(k.rect.centerX() - b.rect.centerX()) < k.rect.width())
+            }
+            if (!dup) kept += b
+        }
+        return kept
+    }
+
     private fun isLikelyDialogue(block: OcrBlock, pageWidth: Int, pageHeight: Int): Boolean {
         val text = block.text.trim()
+        // v1.17: page indicator / progress chip / hash garbage.
+        if (text.matches(Regex(".*\\b\\d+\\s*/\\s*\\d+\\b.*")) &&
+            text.count { it.isLetter() } < 12
+        ) return false
+        if (text.split(Regex("\\s+")).any { it.matches(Regex("(?i)(?=.*\\d)[0-9a-f]{6,}")) }) return false
         val letters = text.count { it.isLetter() }
         if (letters < 2) return false
         val area = block.rect.width() * block.rect.height()
@@ -452,8 +486,8 @@ object PageTranslator {
             return texts.map { casualize(dedupeClauses(it)) }.also { out -> texts.forEachIndexed { i, t -> textCache[t] = out[i] } }
         }
         val attempts = listOfNotNull(
-            source,
             spanishHeuristic(sample)?.let { TranslateLanguage.SPANISH },
+            source,
             TranslateLanguage.ENGLISH,
             TranslateLanguage.SPANISH,
         ).distinct()
@@ -463,7 +497,9 @@ object PageTranslator {
                 texts.map { t -> async { translateWith(candidate, t) } }
                     .map { it.await() }
             }
-            if (out.all { !it.isNullOrBlank() }) {
+            if (out.all { !it.isNullOrBlank() } &&
+                out.indices.any { i -> out[i]!!.trim().lowercase() != texts[i].trim().lowercase() }
+            ) {
                 lastTranslateRoute = "ML Kit $candidate"
                 return out.map { casualize(dedupeClauses(it!!)) }.also { done -> texts.forEachIndexed { i, t -> textCache[t] = done[i] } }
             }
@@ -607,8 +643,13 @@ object PageTranslator {
             " que ", " las ", " los ", " una ", " para ", " con ", " esta ",
             " este ", " hasta ", " cuando ", " donde ", " porque ", " pero ",
             " todas ", " solo ", " horas ", " mañana", " deber", " tengo ",
+            " empu", " pueden ", " siguiente ", " tren", " metanse", " adentro",
+            " mas ", " más ", " vamos ", " quiero ", " tienes ", " donde ",
+            " estacion", " estación", " puerta", " cuidado", " espera",
         )
-        return if (words.count { it in lower } >= 2) true else null
+        if (words.any { it in lower }) return true
+        if (lower.any { it in "áéíóú" }) return true
+        return null
     }
 
     private suspend fun detectLanguage(text: String): String {
