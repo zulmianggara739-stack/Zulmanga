@@ -134,8 +134,7 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import logcat.LogPriority
 import mihon.app.di.AppGraph
@@ -871,93 +870,163 @@ class ReaderActivity : BaseActivity() {
         chapterTranslateChapterId = chapter.chapter.id
         chapterBubbles = emptyMap()
         TranslationStore.setHidden(translateHidden)
-        val startPage = (viewModel.state.value.currentPage - 1).coerceIn(0, pages.lastIndex)
         // v1.15 persistent cache: reopened chapter shows instantly.
         chapterBubbles = loadTranslateCache(chapter.chapter.id)
         TranslationStore.setChapter(chapter.chapter.id, chapterBubbles)
-        val allOrder = (startPage..pages.lastIndex) + (0 until startPage)
-        val order = allOrder.filter { !chapterBubbles.containsKey(it) }
+        val order = pages.indices.filter { !chapterBubbles.containsKey(it) }
         chapterTranslateJob = lifecycleScope.launch {
-            // v1.14: every page job launches immediately (v1.13's producer
-            // waited up to 60 s per page for its stream BEFORE launching,
-            // so one slow source froze progress at 0/N). Each page has a
-            // hard timeout and always increments progress, even on failure.
+            // v1.19: dynamic priority scheduler. v1.18 launched every page
+            // job at once behind a semaphore, so far pages grabbed the
+            // permits, loader queue and bandwidth first and the page on
+            // screen waited (progress 9-11/62, visible page untranslated).
+            // Now 4 workers pull the pending page CLOSEST to the page
+            // currently on screen (visible, +1, -1, +2, -2, ...), re-ranked
+            // on every pull, so scrolling re-prioritizes instantly. If the
+            // visible/nearby page is pending while all workers are busy on
+            // far pages, the farthest job is cancelled and re-queued.
             val stats = ChapterTranslateStats(pages.size - order.size)
-            val semaphore = Semaphore(6)
             chapterTranslateProgress = "Menerjemahkan chapter ${pages.size - order.size}/${pages.size}"
+            val pending: MutableSet<Int> =
+                java.util.concurrent.ConcurrentHashMap.newKeySet<Int>().apply { addAll(order) }
+            val running = mutableMapOf<Int, kotlinx.coroutines.Deferred<Unit>>()
+            val bubblesLock = Any()
+            var sinceCacheSave = 0
+
+            fun priority(index: Int): Int {
+                val cur = (viewModel.state.value.currentPage - 1)
+                    .coerceIn(0, pages.lastIndex)
+                val diff = index - cur
+                return if (diff >= 0) diff * 2 else -diff * 2 + 1
+            }
+
+            suspend fun processPage(index: Int) {
+                val page = pages[index]
+                // Only ask the loader when we have neither a cached stream
+                // nor an image URL; v1.18 waited up to 4 s for a stream even
+                // when imageUrl was already known and downloadable.
+                if (page.stream == null && page.imageUrl == null) {
+                    val loadJob = kotlinx.coroutines.CoroutineScope(
+                        kotlinx.coroutines.currentCoroutineContext(),
+                    ).async {
+                        try {
+                            chapter.pageLoader?.loadPage(page)
+                        } catch (e: Exception) {
+                            if (e is kotlinx.coroutines.CancellationException) throw e
+                            stats.recordError(e)
+                        }
+                    }
+                    var waited = 0
+                    while (page.stream == null && page.imageUrl == null &&
+                        waited < 30 &&
+                        page.status.javaClass.simpleName != "Error"
+                    ) {
+                        delay(100)
+                        waited++
+                    }
+                    loadJob.cancel()
+                }
+                val bitmap = withTimeoutOrNull(15_000) { loadPageBitmap(page) }
+                if (bitmap == null) {
+                    stats.failed()
+                    synchronized(bubblesLock) {
+                        chapterBubbles = chapterBubbles + (index to emptyList())
+                    }
+                    TranslationStore.putPage(chapter.chapter.id, index, emptyList())
+                    return
+                }
+                try {
+                    stats.loaded(bitmap.width, bitmap.height)
+                    val result = withTimeoutOrNull(30_000) {
+                        PageTranslator.translatePage(bitmap)
+                    }
+                    val relative = if (result != null) {
+                        stats.result(result)
+                        result.bubbles.map { bubble ->
+                            bubble.copy(
+                                rect = android.graphics.RectF(
+                                    bubble.rect.left / bitmap.width,
+                                    bubble.rect.top / bitmap.height,
+                                    bubble.rect.right / bitmap.width,
+                                    bubble.rect.bottom / bitmap.height,
+                                ),
+                            )
+                        }
+                    } else {
+                        stats.recordError(
+                            Exception("timeout OCR/terjemah halaman ${index + 1}"),
+                        )
+                        emptyList()
+                    }
+                    stats.bubbles(relative.size)
+                    // Parallel workers raced on chapterBubbles read-modify-
+                    // write in v1.18 and could drop each other's pages.
+                    synchronized(bubblesLock) {
+                        chapterBubbles = chapterBubbles + (index to relative)
+                    }
+                    TranslationStore.putPage(chapter.chapter.id, index, relative)
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+
             coroutineScope {
-                val jobs = order.map { index ->
-                    async(Dispatchers.IO) {
-                        semaphore.withPermit {
+                while (pending.isNotEmpty() || running.isNotEmpty()) {
+                    // Preempt: visible/nearby page waiting, all workers far.
+                    val nearestPending = pending.minByOrNull { priority(it) }
+                    if (nearestPending != null && priority(nearestPending) <= 3 &&
+                        running.size >= 4 &&
+                        running.keys.all { priority(it) > 8 }
+                    ) {
+                        val farthest = running.keys.maxByOrNull { priority(it) }
+                        if (farthest != null) {
+                            running.remove(farthest)?.cancel()
+                            pending += farthest
+                        }
+                    }
+                    while (running.size < 4 && pending.isNotEmpty()) {
+                        val index = pending.minByOrNull { priority(it) } ?: break
+                        pending.remove(index)
+                        running[index] = async(Dispatchers.IO) {
                             try {
-                                val page = pages[index]
-                                // Ask the loader, but never let it block the
-                                // pipeline: it may queue behind reader preloads.
-                                val loadJob = async {
-                                    try {
-                                        chapter.pageLoader?.loadPage(page)
-                                    } catch (e: Exception) {
-                                        stats.recordError(e)
+                                processPage(index)
+                                pending.remove(index)
+                                val done = stats.done()
+                                chapterTranslateProgress =
+                                    "Menerjemahkan chapter $done/${pages.size}"
+                                // Throttled cache save on IO; v1.18 rewrote
+                                // the whole JSON on the main thread per page.
+                                synchronized(bubblesLock) { sinceCacheSave++ }
+                                if (sinceCacheSave >= 6) {
+                                    sinceCacheSave = 0
+                                    val snapshot = chapterBubbles
+                                    launch(Dispatchers.IO) {
+                                        saveTranslateCache(chapter.chapter.id, snapshot)
                                     }
-                                }
-                                // Wait briefly for the cached stream, then
-                                // fall back to downloading imageUrl directly.
-                                var waited = 0
-                                while (page.stream == null && waited < 40 &&
-                                    page.status.javaClass.simpleName != "Error"
-                                ) {
-                                    delay(100)
-                                    waited++
-                                }
-                                loadJob.cancel()
-                                val bitmap = withTimeoutOrNull(20_000) {
-                                    loadPageBitmap(page)
-                                }
-                                if (bitmap != null) {
-                                    stats.loaded(bitmap.width, bitmap.height)
-                                    val result = withTimeoutOrNull(35_000) {
-                                        PageTranslator.translatePage(bitmap)
-                                    }
-                                    if (result != null) {
-                                        stats.result(result)
-                                        val relative = result.bubbles.map { bubble ->
-                                            bubble.copy(
-                                                rect = android.graphics.RectF(
-                                                    bubble.rect.left / bitmap.width,
-                                                    bubble.rect.top / bitmap.height,
-                                                    bubble.rect.right / bitmap.width,
-                                                    bubble.rect.bottom / bitmap.height,
-                                                ),
-                                            )
-                                        }
-                                        stats.bubbles(relative.size)
-                                        chapterBubbles = chapterBubbles + (index to relative)
-                                        TranslationStore.putPage(chapter.chapter.id, index, relative)
-                                        saveTranslateCache(chapter.chapter.id, chapterBubbles)
-                                    } else {
-                                        stats.recordError(
-                                            Exception("timeout OCR/terjemah halaman ${index + 1}"),
-                                        )
-                                        chapterBubbles = chapterBubbles + (index to emptyList())
-                                    }
-                                    bitmap.recycle()
-                                } else {
-                                    stats.failed()
-                                    chapterBubbles = chapterBubbles + (index to emptyList())
                                 }
                             } catch (e: Exception) {
-                                if (e is kotlinx.coroutines.CancellationException) throw e
+                                if (e is kotlinx.coroutines.CancellationException) {
+                                    // Preempted far page: re-queue, no progress.
+                                    synchronized(bubblesLock) { pending += index }
+                                    throw e
+                                }
                                 stats.recordError(e)
-                                chapterBubbles = chapterBubbles + (index to emptyList())
-                            } finally {
+                                synchronized(bubblesLock) {
+                                    chapterBubbles =
+                                        chapterBubbles + (index to emptyList())
+                                }
                                 val done = stats.done()
                                 chapterTranslateProgress =
                                     "Menerjemahkan chapter $done/${pages.size}"
                             }
                         }
                     }
+                    delay(200)
+                    val finished = running.filterValues { it.isCompleted }.keys
+                    finished.forEach { running.remove(it) }
                 }
-                jobs.awaitAll()
+            }
+            withContext(Dispatchers.IO) {
+                saveTranslateCache(chapter.chapter.id, chapterBubbles)
             }
             chapterTranslateProgress = null
             // v1.18: diagnostic toast only for real errors, not every chapter.
@@ -1080,6 +1149,8 @@ class ReaderActivity : BaseActivity() {
                 inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
             }
             android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             null
         }
