@@ -861,25 +861,65 @@ class ReaderActivity : BaseActivity() {
     private suspend fun captureWindow(): Bitmap? {
         val decor = window.decorView
         if (decor.width <= 0 || decor.height <= 0) return null
-        val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
-        val copied = kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { continuation ->
-            PixelCopy.request(
-                window,
-                bitmap,
-                { result -> continuation.resume(result == PixelCopy.SUCCESS) },
-                Handler(Looper.getMainLooper()),
-            )
-        }
-        if (copied && !isNearUniform(bitmap)) {
-            lastCaptureRoute = "PixelCopy"
-            return bitmap
-        }
-        // PixelCopy can return a blank/black frame on some devices (Vivo
-        // Android 11 webtoon strip). Fall back to drawing the view tree.
+        // View-draw is PRIMARY: PixelCopy errors out on Zule's Vivo
+        // (Android 11) - diagnostic toast v1.7 "error tangkap=PixelCopy".
+        // Page image views (WebtoonStripImageView strips,
+        // SubsamplingScaleImageView tiles, PhotoView) draw their bitmaps
+        // in onDraw, so a software canvas gets the real page. Hardware
+        // layers can come out blank in a software canvas, so image views
+        // are switched to a software layer just for the capture.
         val drawn = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
-        decor.draw(android.graphics.Canvas(drawn))
-        lastCaptureRoute = if (copied) "PixelCopy kosong->draw" else "draw"
-        return if (isNearUniform(drawn) && copied) bitmap else drawn
+        val canvas = android.graphics.Canvas(drawn)
+        canvas.drawColor(android.graphics.Color.BLACK)
+        val switched = mutableListOf<Pair<android.view.View, Int>>()
+        fun forceSoftware(view: android.view.View) {
+            val name = view.javaClass.name
+            if (view.layerType == android.view.View.LAYER_TYPE_HARDWARE &&
+                (name.contains("ImageView") || name.contains("PhotoView"))
+            ) {
+                switched += view to view.layerType
+                view.setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
+            }
+            if (view is android.view.ViewGroup) {
+                for (i in 0 until view.childCount) forceSoftware(view.getChildAt(i))
+            }
+        }
+        try {
+            forceSoftware(decor)
+            decor.draw(canvas)
+        } catch (e: Exception) {
+            // fall through to PixelCopy below
+        } finally {
+            switched.forEach { (view, type) -> view.setLayerType(type, null) }
+        }
+        if (!isNearUniform(drawn)) {
+            lastCaptureRoute = "draw"
+            return drawn
+        }
+        // Draw came out blank: PixelCopy as last resort only.
+        val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
+        val copied = try {
+            kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { continuation ->
+                PixelCopy.request(
+                    window,
+                    bitmap,
+                    { result ->
+                        if (continuation.isActive) {
+                            continuation.resume(result == PixelCopy.SUCCESS)
+                        }
+                    },
+                    Handler(Looper.getMainLooper()),
+                )
+            }
+        } catch (e: Exception) {
+            false
+        }
+        lastCaptureRoute = if (copied && !isNearUniform(bitmap)) {
+            "draw kosong->PixelCopy"
+        } else {
+            "draw+PixelCopy gagal"
+        }
+        return if (copied && !isNearUniform(bitmap)) bitmap else drawn
     }
 
     /** True when sampled pixels are (nearly) one colour: blank capture. */
