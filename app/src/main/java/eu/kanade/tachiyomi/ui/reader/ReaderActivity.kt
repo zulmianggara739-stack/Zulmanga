@@ -933,7 +933,10 @@ class ReaderActivity : BaseActivity() {
         // chapter job below prioritises current + next pages in order.
         translateCurrentPage()
         val startPage = (viewModel.state.value.currentPage - 1).coerceIn(0, pages.lastIndex)
-        val order = (startPage..pages.lastIndex) + (0 until startPage)
+        // v1.15 persistent cache: reopened chapter shows instantly.
+        chapterBubbles = loadTranslateCache(chapter.chapter.id)
+        val allOrder = (startPage..pages.lastIndex) + (0 until startPage)
+        val order = allOrder.filter { !chapterBubbles.containsKey(it) }
         chapterTranslateJob = lifecycleScope.launch {
             // v1.14: every page job launches immediately (v1.13's producer
             // waited up to 60 s per page for its stream BEFORE launching,
@@ -941,7 +944,7 @@ class ReaderActivity : BaseActivity() {
             // hard timeout and always increments progress, even on failure.
             val stats = ChapterTranslateStats()
             val semaphore = Semaphore(4)
-            chapterTranslateProgress = "Menerjemahkan chapter 0/${pages.size}"
+            chapterTranslateProgress = "Menerjemahkan chapter ${pages.size - order.size}/${pages.size}"
             coroutineScope {
                 val jobs = order.map { index ->
                     async(Dispatchers.IO) {
@@ -989,6 +992,7 @@ class ReaderActivity : BaseActivity() {
                                         }
                                         stats.bubbles(relative.size)
                                         chapterBubbles = chapterBubbles + (index to relative)
+                                        saveTranslateCache(chapter.chapter.id, chapterBubbles)
                                     } else {
                                         stats.recordError(
                                             Exception("timeout OCR/terjemah halaman ${index + 1}"),
@@ -1017,6 +1021,46 @@ class ReaderActivity : BaseActivity() {
             chapterTranslateProgress = null
             toast(stats.toast(pages.size))
         }
+    }
+
+    private fun translateCacheFile(chapterId: Long) =
+        java.io.File(cacheDir, "translate-cache-$chapterId.json")
+
+    private fun saveTranslateCache(chapterId: Long, map: Map<Int, List<TranslatedBubble>>) {
+        try {
+            val root = org.json.JSONObject()
+            map.forEach { (index, bubbles) ->
+                val arr = org.json.JSONArray()
+                bubbles.forEach { b ->
+                    arr.put(org.json.JSONObject()
+                        .put("l", b.rect.left.toDouble()).put("t", b.rect.top.toDouble())
+                        .put("r", b.rect.right.toDouble()).put("b", b.rect.bottom.toDouble())
+                        .put("o", b.original).put("x", b.translated))
+                }
+                root.put(index.toString(), arr)
+            }
+            translateCacheFile(chapterId).writeText(root.toString())
+        } catch (e: Exception) { }
+    }
+
+    private fun loadTranslateCache(chapterId: Long): Map<Int, List<TranslatedBubble>> {
+        return try {
+            val file = translateCacheFile(chapterId)
+            if (!file.exists()) return emptyMap()
+            val root = org.json.JSONObject(file.readText())
+            val out = mutableMapOf<Int, List<TranslatedBubble>>()
+            root.keys().forEach { key ->
+                val arr = root.getJSONArray(key)
+                out[key.toInt()] = (0 until arr.length()).map { i ->
+                    val o = arr.getJSONObject(i)
+                    TranslatedBubble(
+                        android.graphics.RectF(o.getDouble("l").toFloat(), o.getDouble("t").toFloat(), o.getDouble("r").toFloat(), o.getDouble("b").toFloat()),
+                        o.optString("o"), o.optString("x"),
+                    )
+                }
+            }
+            out
+        } catch (e: Exception) { emptyMap() }
     }
 
     /** Thread-safe counters for the parallel chapter translation job. */
