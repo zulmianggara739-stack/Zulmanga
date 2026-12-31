@@ -46,6 +46,8 @@ import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
@@ -457,8 +459,8 @@ object PageTranslator {
         ).distinct()
         for (candidate in attempts) {
             if (candidate in mlKitUnavailable) continue
-            val out = kotlinx.coroutines.coroutineScope {
-                texts.map { t -> kotlinx.coroutines.async { translateWith(candidate, t) } }
+            val out = coroutineScope {
+                texts.map { t -> async { translateWith(candidate, t) } }
                     .map { it.await() }
             }
             if (out.all { !it.isNullOrBlank() }) {
