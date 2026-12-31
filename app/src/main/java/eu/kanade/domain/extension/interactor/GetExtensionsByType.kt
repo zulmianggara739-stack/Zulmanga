@@ -33,7 +33,8 @@ class GetExtensionsByType(
             val installedSignatures = (_loaded + _notLoaded).groupBy({ it.pkgName }, { it.signatures })
             val available = _available
                 .filter { extension ->
-                    installedSignatures[extension.pkgName].orEmpty().none { extension.store.signingKey in it } &&
+                    installedSignatures[extension.pkgName].orEmpty()
+                        .none { extension.store.accepts(extension.pkgName, it) } &&
                         extension.contentWarning in enabledContentWarnings
                 }
                 .flatMap { ext ->

@@ -280,7 +280,7 @@ internal object ExtensionLoader {
                 isShared = extensionInfo.isShared,
                 contentWarning = ContentWarning.SAFE,
                 signatures = signatures,
-                store = stores.firstOrNull { it.signingKey in signatures },
+                store = stores.firstOrNull { it.accepts(pkgInfo.packageName, signatures) },
                 reason = Extension.NotLoaded.Reason.Failed(e.rootMessage, e.stackTraceToString()),
             )
         }
@@ -310,7 +310,7 @@ internal object ExtensionLoader {
         val versionName = pkgInfo.versionName
         val versionCode = PackageInfoCompat.getLongVersionCode(pkgInfo)
         val signatures = getSignatures(pkgInfo).orEmpty()
-        val store = stores.firstOrNull { it.signingKey in signatures }
+        val store = stores.firstOrNull { it.accepts(pkgName, signatures) }
         val contentWarning = when (metaData?.getInt(METADATA_CONTENT_WARNING)) {
             1 -> ContentWarning.MIXED
             2 -> ContentWarning.NSFW

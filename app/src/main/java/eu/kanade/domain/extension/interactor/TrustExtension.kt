@@ -20,9 +20,9 @@ class TrustExtension(
 ) {
 
     fun isTrusted(pkgInfo: PackageInfo, fingerprints: List<String>, stores: List<ExtensionStore>): Boolean {
-        val trustedFingerprints = stores.mapTo(HashSet()) { it.signingKey }
         val key = "${pkgInfo.packageName}:${PackageInfoCompat.getLongVersionCode(pkgInfo)}:${fingerprints.last()}"
-        return trustedFingerprints.any { fingerprints.contains(it) } || key in preferences.trustedExtensions.get()
+        return stores.any { it.accepts(pkgInfo.packageName, fingerprints) } ||
+            key in preferences.trustedExtensions.get()
     }
 
     fun trust(pkgName: String, versionCode: Long, signatureHash: String) {
@@ -47,7 +47,7 @@ class TrustExtension(
         return merge(
             // Stores are rewritten whenever their index is refreshed, so only their keys matter here
             repository.getAllAsFlow()
-                .map { stores -> stores.mapTo(HashSet()) { it.signingKey } }
+                .map { stores -> stores.flatMapTo(HashSet()) { it.signingKeys } }
                 .distinctUntilChanged()
                 .drop(1),
             preferences.trustedExtensions.changes()
