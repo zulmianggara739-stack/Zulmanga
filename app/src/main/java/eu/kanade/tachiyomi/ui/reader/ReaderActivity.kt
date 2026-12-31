@@ -889,6 +889,11 @@ class ReaderActivity : BaseActivity() {
             var done = 0
             var totalBubbles = 0
             var loadedPages = 0
+            var failedPages = 0
+            var totalOcrBlocks = 0
+            var totalDialog = 0
+            var sumWidth = 0L
+            var sumHeight = 0L
             for (index in order) {
                 val page = pages[index]
                 chapterTranslateProgress =
@@ -904,9 +909,17 @@ class ReaderActivity : BaseActivity() {
                         waited++
                     }
                     val bitmap = loadPageBitmap(page)
-                    if (bitmap != null) loadedPages++
+                    if (bitmap != null) {
+                        loadedPages++
+                        sumWidth += bitmap.width
+                        sumHeight += bitmap.height
+                    } else {
+                        failedPages++
+                    }
                     if (bitmap != null) {
                         val result = PageTranslator.translatePage(bitmap)
+                        totalOcrBlocks += result.ocrBlocks
+                        totalDialog += result.dialogCount
                         val relative = result.bubbles.map { bubble ->
                             bubble.copy(
                                 rect = android.graphics.RectF(
@@ -923,14 +936,19 @@ class ReaderActivity : BaseActivity() {
                         chapterBubbles = chapterBubbles + (index to emptyList())
                     }
                 } catch (e: Exception) {
+                    failedPages++
                     chapterBubbles = chapterBubbles + (index to emptyList())
                 }
                 done++
             }
             chapterTranslateProgress = null
+            val avgW = if (loadedPages > 0) sumWidth / loadedPages else 0
+            val avgH = if (loadedPages > 0) sumHeight / loadedPages else 0
             toast(
-                "Terjemah chapter: $totalBubbles balon dari " +
-                    "$loadedPages/${pages.size} halaman termuat",
+                "Terjemah chapter: $totalBubbles balon, " +
+                    "$loadedPages/${pages.size} halaman termuat " +
+                    "(gagal $failedPages), bitmap rata-rata ${avgW}x$avgH, " +
+                    "OCR $totalOcrBlocks blok, dialog $totalDialog",
             )
         }
     }

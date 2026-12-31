@@ -67,6 +67,8 @@ private data class OcrBlock(val rect: RectF, val text: String, val vertical: Boo
 data class TranslateResult(
     val bubbles: List<TranslatedBubble>,
     val diagnostic: String,
+    val ocrBlocks: Int = 0,
+    val dialogCount: Int = 0,
 )
 
 /**
@@ -83,13 +85,20 @@ object PageTranslator {
         cache.get(key)?.let { return@withContext TranslateResult(it, "cache") }
         val diag = StringBuilder("bitmap ${bitmap.width}x${bitmap.height}")
 
-        val scaled = scaleDown(bitmap, MAX_DIMENSION)
+        // Tall webtoon pages (e.g. 720x12000) must NOT be scaled down by
+        // their longest side: that shrinks the width to ~130px and OCR reads
+        // nothing (v1.9: 0 bubbles on Manhwa18.cc, 15/15 pages loaded).
+        // Slice them into overlapping tiles at native width instead.
+        val tall = bitmap.height > bitmap.width * 1.8f
+        val scaled = if (tall) bitmap else scaleDown(bitmap, MAX_DIMENSION)
         val scaleX = bitmap.width.toFloat() / scaled.width
         val scaleY = bitmap.height.toFloat() / scaled.height
 
-        val blocks = recognize(scaled)
+        val blocks = if (tall) recognizeTiled(bitmap) else recognize(scaled)
         diag.append(" OCR ${blocks.size} blok/${charCount(blocks)} huruf")
-        if (blocks.isEmpty()) return@withContext TranslateResult(emptyList(), diag.toString())
+        if (blocks.isEmpty()) {
+            return@withContext TranslateResult(emptyList(), diag.toString(), 0, 0)
+        }
 
         val bubbles = groupBlocks(blocks, scaled.width)
             .map { group ->
@@ -123,7 +132,61 @@ object PageTranslator {
         }
         diag.append(" hasil ${result.size} via $lastTranslateRoute")
         if (result.isNotEmpty()) cache.put(key, result)
-        TranslateResult(result, diag.toString())
+        TranslateResult(result, diag.toString(), blocks.size, bubbles.size)
+    }
+
+    /**
+     * OCR for tall webtoon pages: overlapping horizontal tiles at native
+     * width (upscaled when narrow), blocks merged back to page coordinates
+     * and de-duplicated across tile overlaps.
+     */
+    private suspend fun recognizeTiled(bitmap: Bitmap): List<OcrBlock> {
+        val tileHeight = min(1800, max(900, (bitmap.width * 1.6f).toInt()))
+        val step = (tileHeight * 0.75f).toInt().coerceAtLeast(1)
+        val all = mutableListOf<OcrBlock>()
+        var top = 0
+        while (top < bitmap.height) {
+            val height = min(tileHeight, bitmap.height - top)
+            if (height < 80) break
+            val tile = Bitmap.createBitmap(bitmap, 0, top, bitmap.width, height)
+            // Narrow pages read better upscaled; ML Kit likes ~1000px+ width.
+            val ocrBitmap = if (tile.width < 1000) {
+                val ratio = 1200f / tile.width
+                Bitmap.createScaledBitmap(
+                    tile,
+                    1200,
+                    (tile.height * ratio).toInt().coerceAtLeast(1),
+                    true,
+                )
+            } else {
+                tile
+            }
+            val sx = tile.width.toFloat() / ocrBitmap.width
+            val sy = tile.height.toFloat() / ocrBitmap.height
+            recognize(ocrBitmap).forEach { block ->
+                all += block.copy(
+                    rect = RectF(
+                        block.rect.left * sx,
+                        block.rect.top * sy + top,
+                        block.rect.right * sx,
+                        block.rect.bottom * sy + top,
+                    ),
+                )
+            }
+            if (top + height >= bitmap.height) break
+            top += step
+        }
+        // De-duplicate blocks found twice in tile overlaps.
+        val deduped = mutableListOf<OcrBlock>()
+        for (block in all.sortedBy { it.rect.top }) {
+            val duplicate = deduped.any { kept ->
+                kept.text == block.text &&
+                    kotlin.math.abs(kept.rect.centerX() - block.rect.centerX()) < bitmap.width * 0.08f &&
+                    kotlin.math.abs(kept.rect.centerY() - block.rect.centerY()) < tileHeight * 0.15f
+            }
+            if (!duplicate) deduped += block
+        }
+        return deduped
     }
 
     @Volatile
@@ -141,6 +204,9 @@ object PageTranslator {
             // recognizer hallucinating more characters from the artwork.
             val latinBlocks = runOcr(latin, bitmap, rotation = 0)
             val latinChars = charCount(latinBlocks)
+            // Clear Latin page (English/Spanish/...): skip the CJK passes.
+            // This also keeps tiled OCR of tall pages fast.
+            if (latinChars >= 40) return latinBlocks
             val candidates = mutableListOf<List<OcrBlock>>()
             candidates += runOcr(korean, bitmap, rotation = 0)
             // Vertical CJK columns only read cleanly once rotated into rows.
