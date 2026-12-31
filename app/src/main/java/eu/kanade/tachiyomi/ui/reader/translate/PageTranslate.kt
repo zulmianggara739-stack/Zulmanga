@@ -404,8 +404,18 @@ object PageTranslator {
             text.lowercase().trim('.', '!', '?', ',') !in SHORT_DIALOGUE
         ) return false
         if (small && letters < 6) return false
+        // v1.14: scanlation credits page garbage (Discord links, staff
+        // lists) is not dialogue.
+        val lowerText = text.lowercase()
+        if (CREDIT_MARKERS.any { lowerText.contains(it) }) return false
         return true
     }
+
+    private val CREDIT_MARKERS = listOf(
+        "discord", "gg/", ".gg", "http", "www.", "staff", "translator:",
+        "proofreader", "typesetter", "cleaner:", "redrawer", "scanlator",
+        "do not repost", "read at", "support the author",
+    )
 
     private val SHORT_DIALOGUE = setOf(
         "ya", "iya", "tidak", "no", "yes", "hah", "eh", "oh", "ah", "hmm",

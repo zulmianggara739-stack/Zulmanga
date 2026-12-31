@@ -137,6 +137,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import logcat.LogPriority
 import mihon.app.di.AppGraph
 import mihon.core.metro.metroGraph
@@ -185,6 +186,9 @@ class ReaderActivity : BaseActivity() {
 
     // ZulManga page translation state.
     private var translatedBubbles by mutableStateOf<List<TranslatedBubble>>(emptyList())
+    // Page index the on-screen overlay belongs to (-1 = none). Overlay is
+    // cleared the moment the reader moves to another page.
+    private var translatedBubblesPage = -1
     private var isTranslating by mutableStateOf(false)
     private var showTranslateConsent by mutableStateOf(false)
     // Chapter auto-translate: relative-coord bubbles per page index.
@@ -367,7 +371,22 @@ class ReaderActivity : BaseActivity() {
                     while (true) {
                         val relative = chapterBubbles[currentPageIndex]
                         if (relative != null) {
-                            mapChapterBubbles(relative)?.let { translatedBubbles = it }
+                            if (relative.isEmpty()) {
+                                if (translatedBubblesPage == currentPageIndex) {
+                                    translatedBubbles = emptyList()
+                                    translatedBubblesPage = -1
+                                }
+                            } else {
+                                mapChapterBubbles(relative)?.let {
+                                    translatedBubbles = it
+                                    translatedBubblesPage = currentPageIndex
+                                }
+                            }
+                        } else if (translatedBubblesPage != currentPageIndex) {
+                            // Stale overlay from another page (e.g. capture
+                            // fallback on the credits page) must not stick
+                            // while scrolling.
+                            translatedBubbles = emptyList()
                         }
                         delay(350)
                     }
@@ -891,68 +910,80 @@ class ReaderActivity : BaseActivity() {
         val startPage = (viewModel.state.value.currentPage - 1).coerceIn(0, pages.lastIndex)
         val order = (startPage..pages.lastIndex) + (0 until startPage)
         chapterTranslateJob = lifecycleScope.launch {
-            // v1.13 speed: pipeline downloads with OCR/translation.
-            // Producer walks pages in priority order (current page first,
-            // then forward), asking the loader for each and waiting for its
-            // cached stream; up to 4 pages OCR+translate in parallel while
-            // the next pages keep downloading. v1.12 did download -> OCR ->
-            // per-bubble translate fully sequentially (~15 s/page).
+            // v1.14: every page job launches immediately (v1.13's producer
+            // waited up to 60 s per page for its stream BEFORE launching,
+            // so one slow source froze progress at 0/N). Each page has a
+            // hard timeout and always increments progress, even on failure.
             val stats = ChapterTranslateStats()
             val semaphore = Semaphore(4)
             chapterTranslateProgress = "Menerjemahkan chapter 0/${pages.size}"
             coroutineScope {
-                val jobs = mutableListOf<kotlinx.coroutines.Deferred<Unit>>()
-                for (index in order) {
-                    val page = pages[index]
-                    try {
-                        chapter.pageLoader?.loadPage(page)
-                    } catch (e: Exception) {
-                        // Loader hiccup: stream wait below will time out and
-                        // the page is marked empty with the error recorded.
-                        stats.recordError(e)
-                    }
-                    // Wait for the reader's cached stream (ChapterCache file)
-                    // instead of re-downloading via imageUrl while the loader
-                    // is still fetching the same image.
-                    var waited = 0
-                    while (page.stream == null && waited < 600 &&
-                        page.status.javaClass.simpleName != "Error"
-                    ) {
-                        delay(100)
-                        waited++
-                    }
-                    jobs += async {
+                val jobs = order.map { index ->
+                    async(Dispatchers.IO) {
                         semaphore.withPermit {
                             try {
-                                val bitmap = loadPageBitmap(page)
+                                val page = pages[index]
+                                // Ask the loader, but never let it block the
+                                // pipeline: it may queue behind reader preloads.
+                                val loadJob = async {
+                                    try {
+                                        chapter.pageLoader?.loadPage(page)
+                                    } catch (e: Exception) {
+                                        stats.recordError(e)
+                                    }
+                                }
+                                // Wait briefly for the cached stream, then
+                                // fall back to downloading imageUrl directly.
+                                var waited = 0
+                                while (page.stream == null && waited < 150 &&
+                                    page.status.javaClass.simpleName != "Error"
+                                ) {
+                                    delay(100)
+                                    waited++
+                                }
+                                loadJob.cancel()
+                                val bitmap = withTimeoutOrNull(30_000) {
+                                    loadPageBitmap(page)
+                                }
                                 if (bitmap != null) {
                                     stats.loaded(bitmap.width, bitmap.height)
-                                    val result = PageTranslator.translatePage(bitmap)
-                                    stats.result(result)
-                                    val relative = result.bubbles.map { bubble ->
-                                        bubble.copy(
-                                            rect = android.graphics.RectF(
-                                                bubble.rect.left / bitmap.width,
-                                                bubble.rect.top / bitmap.height,
-                                                bubble.rect.right / bitmap.width,
-                                                bubble.rect.bottom / bitmap.height,
-                                            ),
-                                        )
+                                    val result = withTimeoutOrNull(45_000) {
+                                        PageTranslator.translatePage(bitmap)
                                     }
-                                    stats.bubbles(relative.size)
-                                    chapterBubbles = chapterBubbles + (index to relative)
+                                    if (result != null) {
+                                        stats.result(result)
+                                        val relative = result.bubbles.map { bubble ->
+                                            bubble.copy(
+                                                rect = android.graphics.RectF(
+                                                    bubble.rect.left / bitmap.width,
+                                                    bubble.rect.top / bitmap.height,
+                                                    bubble.rect.right / bitmap.width,
+                                                    bubble.rect.bottom / bitmap.height,
+                                                ),
+                                            )
+                                        }
+                                        stats.bubbles(relative.size)
+                                        chapterBubbles = chapterBubbles + (index to relative)
+                                    } else {
+                                        stats.recordError(
+                                            Exception("timeout OCR/terjemah halaman ${index + 1}"),
+                                        )
+                                        chapterBubbles = chapterBubbles + (index to emptyList())
+                                    }
                                     bitmap.recycle()
                                 } else {
                                     stats.failed()
                                     chapterBubbles = chapterBubbles + (index to emptyList())
                                 }
                             } catch (e: Exception) {
+                                if (e is kotlinx.coroutines.CancellationException) throw e
                                 stats.recordError(e)
                                 chapterBubbles = chapterBubbles + (index to emptyList())
+                            } finally {
+                                val done = stats.done()
+                                chapterTranslateProgress =
+                                    "Menerjemahkan chapter $done/${pages.size}"
                             }
-                            val done = stats.done()
-                            chapterTranslateProgress =
-                                "Menerjemahkan chapter $done/${pages.size}"
                         }
                     }
                 }
@@ -1016,7 +1047,10 @@ class ReaderActivity : BaseActivity() {
                     val request = okhttp3.Request.Builder().url(url)
                         .apply { source?.headers?.let { headers(it) } }
                         .build()
-                    val client = source?.client ?: okhttp3.OkHttpClient()
+                    val client = (source?.client ?: okhttp3.OkHttpClient()).newBuilder()
+                        .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                        .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                        .build()
                     client.newCall(request).execute().use { response ->
                         if (response.isSuccessful) response.body?.bytes() else null
                     }
@@ -1109,14 +1143,18 @@ class ReaderActivity : BaseActivity() {
             }
             isTranslating = false
             val bubbles = result?.bubbles.orEmpty()
+            val capturePage = (viewModel.state.value.currentPage - 1).coerceAtLeast(0)
             if (bubbles.isEmpty()) {
                 // Diagnostic toast: screenshot tells us which stage failed.
                 toast(
                     "Terjemah gagal: " + (result?.diagnostic ?: "error") +
                         " tangkap=$lastCaptureRoute",
                 )
-            } else {
+            } else if (capturePage ==
+                (viewModel.state.value.currentPage - 1).coerceAtLeast(0)
+            ) {
                 translatedBubbles = bubbles
+                translatedBubblesPage = capturePage
             }
         }
     }
