@@ -64,7 +64,7 @@ internal fun ColumnScope.GeneralPage(viewModel: ReaderSettingsViewModel) {
 
     // ZulManga: auto-translate each page into Indonesian.
     CheckboxItem(
-        label = "Terjemahkan otomatis tiap halaman (ke Indonesia)",
+        label = "Terjemahkan otomatis 1 chapter (ke Indonesia)",
         pref = viewModel.preferences.translateAuto,
     )
 

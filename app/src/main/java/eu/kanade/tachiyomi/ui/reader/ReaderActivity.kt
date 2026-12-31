@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.AlertDialog
@@ -181,6 +182,12 @@ class ReaderActivity : BaseActivity() {
     private var translatedBubbles by mutableStateOf<List<TranslatedBubble>>(emptyList())
     private var isTranslating by mutableStateOf(false)
     private var showTranslateConsent by mutableStateOf(false)
+    // Chapter auto-translate: relative-coord bubbles per page index.
+    private var chapterBubbles by mutableStateOf<Map<Int, List<TranslatedBubble>>>(emptyMap())
+    private var chapterTranslateProgress by mutableStateOf<String?>(null)
+    private var translateHidden by mutableStateOf(false)
+    private var chapterTranslateJob: kotlinx.coroutines.Job? = null
+    private var chapterTranslateChapterId: Long? = null
 
     /**
      * Viewer used to display the pages (pager, webtoon, ...).
@@ -323,19 +330,53 @@ class ReaderActivity : BaseActivity() {
                 ReaderNavigationOverlay(state = navigationOverlayState)
 
                 // ZulManga: translated bubbles sit inside the original balloons.
-                if (translatedBubbles.isNotEmpty()) {
+                if (translatedBubbles.isNotEmpty() && !translateHidden) {
                     TranslationOverlay(bubbles = translatedBubbles)
                 }
                 if (isTranslating) {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
+                chapterTranslateProgress?.let { progress ->
+                    Text(
+                        text = progress,
+                        color = Color.White,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
 
                 val translateAuto by readerPreferences.translateAuto.collectAsState()
-                LaunchedEffect(state.currentPage) {
-                    translatedBubbles = emptyList()
+                // Default ON: opening a chapter auto-translates every page in
+                // the background, no button press needed.
+                LaunchedEffect(state.currentChapter?.chapter?.id, translateAuto) {
                     if (translateAuto && readerPreferences.translateConsented.get()) {
-                        delay(700)
-                        translateCurrentPage()
+                        startChapterTranslate()
+                    }
+                }
+                // Keep chapter bubbles glued to the page while scrolling.
+                LaunchedEffect(state.currentPage, chapterBubbles, translateHidden) {
+                    while (true) {
+                        val relative = chapterBubbles[state.currentPage]
+                        if (relative != null) {
+                            mapChapterBubbles(relative)?.let { translatedBubbles = it }
+                        }
+                        delay(350)
+                    }
+                }
+                LaunchedEffect(state.currentPage) {
+                    if (!chapterBubbles.containsKey(state.currentPage)) {
+                        translatedBubbles = emptyList()
+                    }
+                    if (translateAuto && !translateHidden &&
+                        readerPreferences.translateConsented.get() &&
+                        !chapterBubbles.containsKey(state.currentPage)
+                    ) {
+                        delay(900)
+                        if (!chapterBubbles.containsKey(state.currentPage)) {
+                            translateCurrentPage()
+                        }
                     }
                 }
 
@@ -358,6 +399,7 @@ class ReaderActivity : BaseActivity() {
                             onClick = {
                                 readerPreferences.translateConsented.set(true)
                                 showTranslateConsent = false
+                                startChapterTranslate()
                                 translateCurrentPage()
                             },
                         ) { Text("Lanjut") }
@@ -813,15 +855,148 @@ class ReaderActivity : BaseActivity() {
 
     /** ZulManga: toggles Indonesian translation of the page on screen. */
     private fun onClickTranslate() {
-        if (translatedBubbles.isNotEmpty()) {
-            translatedBubbles = emptyList()
-            return
-        }
         if (!readerPreferences.translateConsented.get()) {
             showTranslateConsent = true
             return
         }
+        // Button now only hides/shows; translation itself is automatic.
+        if (translatedBubbles.isNotEmpty() || chapterBubbles.isNotEmpty()) {
+            translateHidden = !translateHidden
+            return
+        }
+        translateHidden = false
+        startChapterTranslate()
         translateCurrentPage()
+    }
+
+    /** Auto-translates every page of the current chapter in the background. */
+    private fun startChapterTranslate() {
+        val chapter = viewModel.state.value.currentChapter ?: return
+        val pages = chapter.pages ?: return
+        if (chapterTranslateChapterId == chapter.chapter.id &&
+            chapterTranslateJob?.isActive == true
+        ) {
+            return
+        }
+        chapterTranslateJob?.cancel()
+        chapterTranslateChapterId = chapter.chapter.id
+        chapterBubbles = emptyMap()
+        val startPage = viewModel.state.value.currentPage.coerceIn(0, pages.lastIndex)
+        val order = (startPage..pages.lastIndex) + (0 until startPage)
+        chapterTranslateJob = lifecycleScope.launch {
+            var done = 0
+            for (index in order) {
+                val page = pages[index]
+                chapterTranslateProgress =
+                    "Menerjemahkan chapter ${done + 1}/${pages.size}"
+                try {
+                    val bitmap = loadPageBitmap(page)
+                    if (bitmap != null) {
+                        val result = PageTranslator.translatePage(bitmap)
+                        val relative = result.bubbles.map { bubble ->
+                            bubble.copy(
+                                rect = android.graphics.RectF(
+                                    bubble.rect.left / bitmap.width,
+                                    bubble.rect.top / bitmap.height,
+                                    bubble.rect.right / bitmap.width,
+                                    bubble.rect.bottom / bitmap.height,
+                                ),
+                            )
+                        }
+                        chapterBubbles = chapterBubbles + (index to relative)
+                    } else {
+                        chapterBubbles = chapterBubbles + (index to emptyList())
+                    }
+                } catch (e: Exception) {
+                    chapterBubbles = chapterBubbles + (index to emptyList())
+                }
+                done++
+            }
+            chapterTranslateProgress = null
+        }
+    }
+
+    /** Decodes a chapter page image from its stream or image URL. */
+    private suspend fun loadPageBitmap(
+        page: eu.kanade.tachiyomi.ui.reader.model.ReaderPage,
+    ): Bitmap? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        try {
+            val bytes = page.stream?.invoke()?.use { it.readBytes() }
+                ?: page.imageUrl?.let { url ->
+                    val source = viewModel.getSource()
+                    val request = okhttp3.Request.Builder().url(url)
+                        .apply { source?.headers?.let { headers(it) } }
+                        .build()
+                    val client = source?.client ?: okhttp3.OkHttpClient()
+                    client.newCall(request).execute().use { response ->
+                        if (response.isSuccessful) response.body?.bytes() else null
+                    }
+                }
+                ?: return@withContext null
+            val bounds = android.graphics.BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (bounds.outWidth / sample > 1600) sample *= 2
+            val options = android.graphics.BitmapFactory.Options().apply {
+                inSampleSize = sample
+            }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Maps relative chapter bubbles onto the visible page view's rect. */
+    private fun mapChapterBubbles(
+        relative: List<TranslatedBubble>,
+    ): List<TranslatedBubble>? {
+        val decor = window.decorView
+        val decorLoc = IntArray(2).also { decor.getLocationOnScreen(it) }
+        var best: android.graphics.RectF? = null
+        var bestArea = 0f
+        fun visit(view: android.view.View) {
+            if (view.javaClass.name.contains("ReaderPageImageView") &&
+                view.width > 0 && view.height > 0
+            ) {
+                val loc = IntArray(2).also { view.getLocationOnScreen(it) }
+                val rect = android.graphics.RectF(
+                    (loc[0] - decorLoc[0]).toFloat(),
+                    (loc[1] - decorLoc[1]).toFloat(),
+                    (loc[0] - decorLoc[0] + view.width).toFloat(),
+                    (loc[1] - decorLoc[1] + view.height).toFloat(),
+                )
+                val visible = android.graphics.RectF(rect)
+                if (visible.intersect(
+                        android.graphics.RectF(
+                            0f, 0f, decor.width.toFloat(), decor.height.toFloat(),
+                        ),
+                    )
+                ) {
+                    val area = visible.width() * visible.height()
+                    if (area > bestArea) {
+                        bestArea = area
+                        best = rect
+                    }
+                }
+            }
+            if (view is android.view.ViewGroup) {
+                for (i in 0 until view.childCount) visit(view.getChildAt(i))
+            }
+        }
+        visit(decor)
+        val pageRect = best ?: return null
+        return relative.map { bubble ->
+            bubble.copy(
+                rect = android.graphics.RectF(
+                    pageRect.left + bubble.rect.left * pageRect.width(),
+                    pageRect.top + bubble.rect.top * pageRect.height(),
+                    pageRect.left + bubble.rect.right * pageRect.width(),
+                    pageRect.top + bubble.rect.bottom * pageRect.height(),
+                ),
+            )
+        }
     }
 
     private fun translateCurrentPage() {
