@@ -82,7 +82,7 @@ object PageTranslator {
     private val cache = LruCache<String, List<TranslatedBubble>>(128)
     private val textCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    suspend fun translatePage(rawBitmap: Bitmap): TranslateResult = withContext(Dispatchers.Default) {
+    suspend fun translatePage(rawBitmap: Bitmap, fastVisible: Boolean = false): TranslateResult = withContext(Dispatchers.Default) {
         // ML Kit rejects some decoded configs (HARDWARE/RGB_565 on some
         // devices); always OCR an ARGB_8888 copy.
         val bitmap = if (rawBitmap.config == Bitmap.Config.ARGB_8888) {
@@ -100,11 +100,11 @@ object PageTranslator {
         // nothing (v1.9: 0 bubbles on Manhwa18.cc, 15/15 pages loaded).
         // Slice them into overlapping tiles at native width instead.
         val tall = bitmap.height > bitmap.width * 1.8f
-        val scaled = if (tall) bitmap else scaleDown(bitmap, MAX_DIMENSION)
+        val scaled = if (tall) bitmap else scaleDown(bitmap, if (fastVisible) 1000 else MAX_DIMENSION)
         val scaleX = bitmap.width.toFloat() / scaled.width
         val scaleY = bitmap.height.toFloat() / scaled.height
 
-        val blocks = if (tall) recognizeTiled(bitmap) else recognize(scaled)
+        val blocks = if (tall && !fastVisible) recognizeTiled(bitmap) else recognize(scaled, latinOnly = fastVisible)
         diag.append(" OCR ${blocks.size} blok/${charCount(blocks)} huruf")
         if (blocks.isEmpty()) {
             return@withContext TranslateResult(emptyList(), diag.toString(), 0, 0, lastOcrError)
@@ -229,7 +229,7 @@ object PageTranslator {
     }
 
 
-    private suspend fun recognize(bitmap: Bitmap): List<OcrBlock> {
+    private suspend fun recognize(bitmap: Bitmap, latinOnly: Boolean = false): List<OcrBlock> {
         val latin = latinRecognizer
         val chinese = chineseRecognizer
         val japanese = japaneseRecognizer
@@ -239,6 +239,9 @@ object PageTranslator {
             // recognizer hallucinating more characters from the artwork.
             val latinBlocks = runOcr(latin, bitmap, rotation = 0)
             val latinChars = charCount(latinBlocks)
+            // v1.16 visible-page fast path: Latin only, no CJK passes or
+            // contrast retries (chapter job still runs the full pipeline).
+            if (latinOnly) return latinBlocks
             // Clear Latin page (English/Spanish/...): skip the CJK passes.
             // This also keeps tiled OCR of tall pages fast.
             if (latinChars >= 20) return latinBlocks
@@ -454,7 +457,10 @@ object PageTranslator {
         ).distinct()
         for (candidate in attempts) {
             if (candidate in mlKitUnavailable) continue
-            val out = texts.map { translateWith(candidate, it) }
+            val out = kotlinx.coroutines.coroutineScope {
+                texts.map { t -> kotlinx.coroutines.async { translateWith(candidate, t) } }
+                    .map { it.await() }
+            }
             if (out.all { !it.isNullOrBlank() }) {
                 lastTranslateRoute = "ML Kit $candidate"
                 return out.map { casualize(dedupeClauses(it!!)) }.also { done -> texts.forEachIndexed { i, t -> textCache[t] = done[i] } }

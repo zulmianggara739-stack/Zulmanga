@@ -201,6 +201,8 @@ class ReaderActivity : BaseActivity() {
     private var captureBubbles: List<TranslatedBubble> = emptyList()
     private var captureAnchorTop: Float? = null
     private var capturePageIndex = -1
+    private var lastCaptureScrollTop: Float? = null
+    private var lastCapturePageIndex = -1
     private var hideProgressChip by mutableStateOf(false)
     private var chapterTranslateChapterId: Long? = null
 
@@ -348,9 +350,6 @@ class ReaderActivity : BaseActivity() {
                 if (translatedBubbles.isNotEmpty() && !translateHidden) {
                     TranslationOverlay(bubbles = translatedBubbles)
                 }
-                if (isTranslating) {
-                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                }
                 chapterTranslateProgress?.takeIf { !hideProgressChip }?.let { progress ->
                     Text(
                         text = progress,
@@ -423,6 +422,44 @@ class ReaderActivity : BaseActivity() {
                         delay(200)
                         if (!chapterBubbles.containsKey(currentPageIndex)) {
                             translateCurrentPage()
+                        }
+                    }
+                }
+
+                // v1.16: re-capture + translate whenever scrolling stops
+                // (debounce ~600ms) or the page changes, so bubbles further
+                // down a tall webtoon page (HAESONG WAKE UP...) get translated
+                // instead of only the first screenful.
+                LaunchedEffect(translateAuto, translateHidden) {
+                    var lastTop: Float? = null
+                    var lastPage = -1
+                    var stableMs = 0
+                    while (true) {
+                        delay(100)
+                        if (!translateAuto || translateHidden ||
+                            !readerPreferences.translateConsented.get() || isTranslating
+                        ) {
+                            stableMs = 0
+                            continue
+                        }
+                        val top = findVisiblePageRect()?.top
+                        val page = (state.currentPage - 1).coerceAtLeast(0)
+                        val moved = top == null || lastTop == null ||
+                            kotlin.math.abs(top - lastTop!!) > 24f || page != lastPage
+                        if (moved) {
+                            stableMs = 0
+                            lastTop = top
+                            lastPage = page
+                        } else {
+                            stableMs += 100
+                            val capturedTop = lastCaptureScrollTop
+                            val needCapture = page != lastCapturePageIndex ||
+                                capturedTop == null || top == null ||
+                                kotlin.math.abs(top - capturedTop) > 120f
+                            if (stableMs >= 600 && needCapture) {
+                                stableMs = 0
+                                translateCurrentPage()
+                            }
                         }
                     }
                 }
@@ -1205,38 +1242,71 @@ class ReaderActivity : BaseActivity() {
         setMenuVisibility(false)
         hideProgressChip = true
         isTranslating = true
+        val capturePage = (viewModel.state.value.currentPage - 1).coerceAtLeast(0)
+        val pageRectAtCapture = findVisiblePageRect()
+        lastCaptureScrollTop = pageRectAtCapture?.top
+        lastCapturePageIndex = capturePage
         lifecycleScope.launch {
-            delay(150)
-            val bitmap = captureWindow()
+            delay(50)
+            val full = captureWindow()
             hideProgressChip = false
-            if (bitmap == null) {
+            if (full == null) {
                 isTranslating = false
                 toast("Gagal mengambil gambar halaman")
                 return@launch
             }
+            // v1.16 speed: crop to the visible page area and shrink to
+            // 720px wide before OCR; Latin-only fast path in PageTranslator.
+            val cropLeft = (pageRectAtCapture?.left ?: 0f).toInt().coerceIn(0, full.width - 1)
+            val cropTop = (pageRectAtCapture?.top ?: 0f).toInt().coerceIn(0, full.height - 1)
+            val cropRight = (pageRectAtCapture?.right ?: full.width.toFloat()).toInt()
+                .coerceIn(cropLeft + 1, full.width)
+            val cropBottom = (pageRectAtCapture?.bottom ?: full.height.toFloat()).toInt()
+                .coerceIn(cropTop + 1, full.height)
+            var bitmap = Bitmap.createBitmap(
+                full, cropLeft, cropTop, cropRight - cropLeft, cropBottom - cropTop,
+            )
+            var scaleBack = 1f
+            if (bitmap.width > 720) {
+                scaleBack = bitmap.width.toFloat() / 720f
+                bitmap = Bitmap.createScaledBitmap(
+                    bitmap, 720, (bitmap.height / scaleBack).toInt().coerceAtLeast(1), true,
+                )
+            }
             val result = try {
-                PageTranslator.translatePage(bitmap)
+                PageTranslator.translatePage(bitmap, fastVisible = true)
             } catch (e: Exception) {
                 null
             }
             isTranslating = false
-            val bubbles = result?.bubbles.orEmpty()
-            val capturePage = (viewModel.state.value.currentPage - 1).coerceAtLeast(0)
-            if (bubbles.isEmpty()) {
-                // Diagnostic toast: screenshot tells us which stage failed.
-                toast(
-                    "Terjemah gagal: " + (result?.diagnostic ?: "error") +
-                        " tangkap=$lastCaptureRoute",
+            val bubbles = result?.bubbles.orEmpty().map { b ->
+                b.copy(
+                    rect = android.graphics.RectF(
+                        cropLeft + b.rect.left * scaleBack,
+                        cropTop + b.rect.top * scaleBack,
+                        cropLeft + b.rect.right * scaleBack,
+                        cropTop + b.rect.bottom * scaleBack,
+                    ),
                 )
+            }
+            if (bubbles.isEmpty()) {
+                // v1.16: no dialog on this screenful is normal, not an
+                // error. Only surface the diagnostic toast for real
+                // failures (OCR exception / capture failure).
+                if (result?.error != null || lastCaptureRoute.contains("gagal")) {
+                    toast(
+                        "Terjemah gagal: " + (result?.diagnostic ?: "error") +
+                            " tangkap=$lastCaptureRoute",
+                    )
+                }
+                if (capturePageIndex == capturePage) {
+                    captureBubbles = emptyList()
+                    capturePageIndex = -1
+                    captureAnchorTop = null
+                }
             } else if (capturePage ==
                 (viewModel.state.value.currentPage - 1).coerceAtLeast(0)
             ) {
-                // Anchor capture bubbles to the page (relative coords) so
-                // they move with the page when scrolling, not fixed on
-                // screen. The per-frame loop remaps them onto the page.
-                // v1.15: keep SCREEN coords + anchor. Mapping capture
-                // bubbles relative to the full tall webtoon strip put
-                // them at the top of the page (y fraction ~0).
                 captureBubbles = bubbles
                 capturePageIndex = capturePage
                 captureAnchorTop = findVisiblePageRect()?.top
