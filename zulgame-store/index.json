@@ -1,0 +1,160 @@
+{
+ "name": "ZulGame Extensions",
+ "author": "zulmeo",
+ "extensions": [
+  {
+   "id": "platinmods",
+   "name": "Platinmods",
+   "version": 1,
+   "author": "zulmeo",
+   "own": true,
+   "platform": "Android",
+   "source": "Platinmods",
+   "desc": "MOD APK Android dari forum Platinmods",
+   "feeds": [
+    "https://platinmods.com/forums/-/index.rss"
+   ],
+   "file": "extensions/platinmods.json"
+  },
+  {
+   "id": "mod18",
+   "name": "MOD 18+",
+   "version": 1,
+   "author": "zulmeo",
+   "own": true,
+   "platform": "Android",
+   "source": "Platinmods",
+   "desc": "Age-restricted games dan PMT Android mods",
+   "feeds": [
+    "https://platinmods.com/forums/age-restricted-games.141/index.rss",
+    "https://platinmods.com/forums/age-restricted-pmt-android-mods.176/index.rss"
+   ],
+   "file": "extensions/mod18.json"
+  },
+  {
+   "id": "modandroid",
+   "name": "MOD Android",
+   "version": 1,
+   "author": "zulmeo",
+   "own": true,
+   "platform": "Android",
+   "source": "Platinmods",
+   "desc": "Android mods approved modders, PMT exclusive, game terhapus Play Store",
+   "feeds": [
+    "https://platinmods.com/forums/android-mods-by-approved-modders.115/index.rss",
+    "https://platinmods.com/forums/exclusive-android-mods-by-pmt.30/index.rss",
+    "https://platinmods.com/forums/games-deleted-on-playstore.125/index.rss"
+   ],
+   "file": "extensions/modandroid.json"
+  },
+  {
+   "id": "privateserver",
+   "name": "Private Server",
+   "version": 1,
+   "author": "zulmeo",
+   "own": true,
+   "platform": "Android",
+   "source": "Platinmods",
+   "desc": "Android private servers",
+   "feeds": [
+    "https://platinmods.com/forums/android-private-servers.69/index.rss"
+   ],
+   "file": "extensions/privateserver.json"
+  },
+  {
+   "id": "androidadult",
+   "name": "AndroidAdult",
+   "version": 1,
+   "author": "zulmeo",
+   "own": true,
+   "platform": "Android",
+   "source": "AndroidAdult",
+   "desc": "Game dewasa Android, cover dan unduh langsung",
+   "feeds": [
+    "https://androidadult.com/feed/",
+    "https://androidadult.com/feed/?paged=2",
+    "https://androidadult.com/feed/?paged=3"
+   ],
+   "file": "extensions/androidadult.json"
+  },
+  {
+   "id": "ryuugames",
+   "name": "Ryuugames",
+   "version": 1,
+   "author": "zulmeo",
+   "own": true,
+   "platform": "PC",
+   "source": "Ryuugames",
+   "desc": "Visual novel eroge Jepang dan Inggris",
+   "feeds": [
+    "https://www.ryuugames.com/feed/"
+   ],
+   "file": "extensions/ryuugames.json"
+  },
+  {
+   "id": "itchio",
+   "name": "itch.io",
+   "version": 1,
+   "author": "zulmeo",
+   "own": true,
+   "platform": "Semua Platform",
+   "source": "itch.io",
+   "desc": "Game dewasa itch.io semua platform",
+   "feeds": [
+    "https://itch.io/games/tag-adult.xml",
+    "https://itch.io/games/tag-nsfw.xml",
+    "https://itch.io/games/tag-hentai.xml",
+    "https://itch.io/games/tag-erotic.xml",
+    "https://itch.io/games/html5/tag-adult.xml"
+   ],
+   "file": "extensions/itchio.json"
+  },
+  {
+   "id": "gratis",
+   "name": "Gratis",
+   "version": 1,
+   "author": "zulmeo",
+   "own": true,
+   "platform": "Semua Platform",
+   "source": "itch.io",
+   "desc": "Game dewasa gratis itch.io",
+   "feeds": [
+    "https://itch.io/games/free/tag-adult.xml",
+    "https://itch.io/games/free/tag-nsfw.xml",
+    "https://itch.io/games/free/platform-android/tag-adult.xml"
+   ],
+   "file": "extensions/gratis.json"
+  },
+  {
+   "id": "visualnovel",
+   "name": "Visual Novel",
+   "version": 1,
+   "author": "zulmeo",
+   "own": true,
+   "platform": "PC",
+   "source": "itch.io",
+   "desc": "Visual novel dewasa",
+   "feeds": [
+    "https://itch.io/games/genre-visual-novel/tag-adult.xml",
+    "https://itch.io/games/genre-visual-novel/tag-nsfw.xml",
+    "https://www.ryuugames.com/feed/"
+   ],
+   "file": "extensions/visualnovel.json"
+  },
+  {
+   "id": "rpg",
+   "name": "RPG",
+   "version": 1,
+   "author": "zulmeo",
+   "own": true,
+   "platform": "Semua Platform",
+   "source": "itch.io",
+   "desc": "RPG dewasa",
+   "feeds": [
+    "https://itch.io/games/genre-role-playing/tag-adult.xml",
+    "https://itch.io/games/tag-rpg/tag-adult.xml"
+   ],
+   "file": "extensions/rpg.json"
+  }
+ ]
+}

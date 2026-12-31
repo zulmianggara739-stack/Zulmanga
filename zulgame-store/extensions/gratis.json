@@ -1,0 +1,16 @@
+{
+ "id": "gratis",
+ "name": "Gratis",
+ "version": 1,
+ "author": "zulmeo",
+ "own": true,
+ "platform": "Semua Platform",
+ "source": "itch.io",
+ "desc": "Game dewasa gratis itch.io",
+ "feeds": [
+  "https://itch.io/games/free/tag-adult.xml",
+  "https://itch.io/games/free/tag-nsfw.xml",
+  "https://itch.io/games/free/platform-android/tag-adult.xml"
+ ],
+ "file": "extensions/gratis.json"
+}

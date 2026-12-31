@@ -1,0 +1,15 @@
+{
+ "id": "rpg",
+ "name": "RPG",
+ "version": 1,
+ "author": "zulmeo",
+ "own": true,
+ "platform": "Semua Platform",
+ "source": "itch.io",
+ "desc": "RPG dewasa",
+ "feeds": [
+  "https://itch.io/games/genre-role-playing/tag-adult.xml",
+  "https://itch.io/games/tag-rpg/tag-adult.xml"
+ ],
+ "file": "extensions/rpg.json"
+}

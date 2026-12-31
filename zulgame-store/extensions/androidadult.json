@@ -1,0 +1,16 @@
+{
+ "id": "androidadult",
+ "name": "AndroidAdult",
+ "version": 1,
+ "author": "zulmeo",
+ "own": true,
+ "platform": "Android",
+ "source": "AndroidAdult",
+ "desc": "Game dewasa Android, cover dan unduh langsung",
+ "feeds": [
+  "https://androidadult.com/feed/",
+  "https://androidadult.com/feed/?paged=2",
+  "https://androidadult.com/feed/?paged=3"
+ ],
+ "file": "extensions/androidadult.json"
+}

@@ -1,0 +1,18 @@
+{
+ "id": "itchio",
+ "name": "itch.io",
+ "version": 1,
+ "author": "zulmeo",
+ "own": true,
+ "platform": "Semua Platform",
+ "source": "itch.io",
+ "desc": "Game dewasa itch.io semua platform",
+ "feeds": [
+  "https://itch.io/games/tag-adult.xml",
+  "https://itch.io/games/tag-nsfw.xml",
+  "https://itch.io/games/tag-hentai.xml",
+  "https://itch.io/games/tag-erotic.xml",
+  "https://itch.io/games/html5/tag-adult.xml"
+ ],
+ "file": "extensions/itchio.json"
+}

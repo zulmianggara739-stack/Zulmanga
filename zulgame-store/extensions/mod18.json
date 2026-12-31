@@ -1,0 +1,15 @@
+{
+ "id": "mod18",
+ "name": "MOD 18+",
+ "version": 1,
+ "author": "zulmeo",
+ "own": true,
+ "platform": "Android",
+ "source": "Platinmods",
+ "desc": "Age-restricted games dan PMT Android mods",
+ "feeds": [
+  "https://platinmods.com/forums/age-restricted-games.141/index.rss",
+  "https://platinmods.com/forums/age-restricted-pmt-android-mods.176/index.rss"
+ ],
+ "file": "extensions/mod18.json"
+}

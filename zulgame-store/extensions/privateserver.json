@@ -1,0 +1,14 @@
+{
+ "id": "privateserver",
+ "name": "Private Server",
+ "version": 1,
+ "author": "zulmeo",
+ "own": true,
+ "platform": "Android",
+ "source": "Platinmods",
+ "desc": "Android private servers",
+ "feeds": [
+  "https://platinmods.com/forums/android-private-servers.69/index.rss"
+ ],
+ "file": "extensions/privateserver.json"
+}

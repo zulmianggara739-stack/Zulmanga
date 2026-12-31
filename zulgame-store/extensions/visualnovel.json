@@ -1,0 +1,16 @@
+{
+ "id": "visualnovel",
+ "name": "Visual Novel",
+ "version": 1,
+ "author": "zulmeo",
+ "own": true,
+ "platform": "PC",
+ "source": "itch.io",
+ "desc": "Visual novel dewasa",
+ "feeds": [
+  "https://itch.io/games/genre-visual-novel/tag-adult.xml",
+  "https://itch.io/games/genre-visual-novel/tag-nsfw.xml",
+  "https://www.ryuugames.com/feed/"
+ ],
+ "file": "extensions/visualnovel.json"
+}

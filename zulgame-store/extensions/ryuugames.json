@@ -1,0 +1,14 @@
+{
+ "id": "ryuugames",
+ "name": "Ryuugames",
+ "version": 1,
+ "author": "zulmeo",
+ "own": true,
+ "platform": "PC",
+ "source": "Ryuugames",
+ "desc": "Visual novel eroge Jepang dan Inggris",
+ "feeds": [
+  "https://www.ryuugames.com/feed/"
+ ],
+ "file": "extensions/ryuugames.json"
+}

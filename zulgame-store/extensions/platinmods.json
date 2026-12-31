@@ -1,0 +1,14 @@
+{
+ "id": "platinmods",
+ "name": "Platinmods",
+ "version": 1,
+ "author": "zulmeo",
+ "own": true,
+ "platform": "Android",
+ "source": "Platinmods",
+ "desc": "MOD APK Android dari forum Platinmods",
+ "feeds": [
+  "https://platinmods.com/forums/-/index.rss"
+ ],
+ "file": "extensions/platinmods.json"
+}

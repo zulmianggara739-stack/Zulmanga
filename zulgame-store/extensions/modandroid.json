@@ -1,0 +1,16 @@
+{
+ "id": "modandroid",
+ "name": "MOD Android",
+ "version": 1,
+ "author": "zulmeo",
+ "own": true,
+ "platform": "Android",
+ "source": "Platinmods",
+ "desc": "Android mods approved modders, PMT exclusive, game terhapus Play Store",
+ "feeds": [
+  "https://platinmods.com/forums/android-mods-by-approved-modders.115/index.rss",
+  "https://platinmods.com/forums/exclusive-android-mods-by-pmt.30/index.rss",
+  "https://platinmods.com/forums/games-deleted-on-playstore.125/index.rss"
+ ],
+ "file": "extensions/modandroid.json"
+}
