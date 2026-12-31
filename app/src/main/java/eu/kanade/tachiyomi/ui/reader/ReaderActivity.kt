@@ -837,38 +837,67 @@ class ReaderActivity : BaseActivity() {
                 toast("Gagal mengambil gambar halaman")
                 return@launch
             }
-            val bubbles = try {
+            val result = try {
                 PageTranslator.translatePage(bitmap)
             } catch (e: Exception) {
-                emptyList()
+                null
             }
             isTranslating = false
+            val bubbles = result?.bubbles.orEmpty()
             if (bubbles.isEmpty()) {
-                toast("Tidak ada teks yang terbaca di halaman ini")
+                // Diagnostic toast: screenshot tells us which stage failed.
+                toast(
+                    "Terjemah gagal: " + (result?.diagnostic ?: "error") +
+                        " tangkap=$lastCaptureRoute",
+                )
             } else {
                 translatedBubbles = bubbles
             }
         }
     }
 
+    private var lastCaptureRoute: String = "-"
+
     private suspend fun captureWindow(): Bitmap? {
         val decor = window.decorView
         if (decor.width <= 0 || decor.height <= 0) return null
         val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
-        return kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+        val copied = kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { continuation ->
             PixelCopy.request(
                 window,
                 bitmap,
-                { result ->
-                    if (result == PixelCopy.SUCCESS) {
-                        continuation.resume(bitmap)
-                    } else {
-                        continuation.resume(null)
-                    }
-                },
+                { result -> continuation.resume(result == PixelCopy.SUCCESS) },
                 Handler(Looper.getMainLooper()),
             )
         }
+        if (copied && !isNearUniform(bitmap)) {
+            lastCaptureRoute = "PixelCopy"
+            return bitmap
+        }
+        // PixelCopy can return a blank/black frame on some devices (Vivo
+        // Android 11 webtoon strip). Fall back to drawing the view tree.
+        val drawn = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
+        decor.draw(android.graphics.Canvas(drawn))
+        lastCaptureRoute = if (copied) "PixelCopy kosong->draw" else "draw"
+        return if (isNearUniform(drawn) && copied) bitmap else drawn
+    }
+
+    /** True when sampled pixels are (nearly) one colour: blank capture. */
+    private fun isNearUniform(bitmap: Bitmap): Boolean {
+        val colors = HashSet<Int>()
+        val stepX = maxOf(1, bitmap.width / 24)
+        val stepY = maxOf(1, bitmap.height / 24)
+        var x = 0
+        while (x < bitmap.width) {
+            var y = 0
+            while (y < bitmap.height) {
+                colors.add(bitmap.getPixel(x, y))
+                if (colors.size > 8) return false
+                y += stepY
+            }
+            x += stepX
+        }
+        return true
     }
 
     /**

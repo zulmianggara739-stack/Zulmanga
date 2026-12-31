@@ -63,6 +63,12 @@ data class TranslatedBubble(
 
 private data class OcrBlock(val rect: RectF, val text: String, val vertical: Boolean)
 
+/** Bubbles plus a human-readable diagnostic for the failure toast. */
+data class TranslateResult(
+    val bubbles: List<TranslatedBubble>,
+    val diagnostic: String,
+)
+
 /**
  * On-device comic page translation for ZulManga: ML Kit OCR (Latin, Chinese,
  * Japanese, Korean) plus ML Kit Translate into Indonesian. Vertical CJK text
@@ -72,16 +78,18 @@ object PageTranslator {
 
     private val cache = LruCache<String, List<TranslatedBubble>>(24)
 
-    suspend fun translatePage(bitmap: Bitmap): List<TranslatedBubble> = withContext(Dispatchers.Default) {
+    suspend fun translatePage(bitmap: Bitmap): TranslateResult = withContext(Dispatchers.Default) {
         val key = cacheKey(bitmap)
-        cache.get(key)?.let { return@withContext it }
+        cache.get(key)?.let { return@withContext TranslateResult(it, "cache") }
+        val diag = StringBuilder("bitmap ${bitmap.width}x${bitmap.height}")
 
         val scaled = scaleDown(bitmap, MAX_DIMENSION)
         val scaleX = bitmap.width.toFloat() / scaled.width
         val scaleY = bitmap.height.toFloat() / scaled.height
 
         val blocks = recognize(scaled)
-        if (blocks.isEmpty()) return@withContext emptyList()
+        diag.append(" OCR ${blocks.size} blok/${charCount(blocks)} huruf")
+        if (blocks.isEmpty()) return@withContext TranslateResult(emptyList(), diag.toString())
 
         val bubbles = groupBlocks(blocks, scaled.width)
             .map { group ->
@@ -98,6 +106,7 @@ object PageTranslator {
             }
             .filter { isLikelyDialogue(it, scaled.width, scaled.height) }
 
+        diag.append(" dialog ${bubbles.size}")
         val result = bubbles.mapNotNull { bubble ->
             val translated = translateText(bubble.text) ?: return@mapNotNull null
             if (translated.isBlank()) return@mapNotNull null
@@ -112,9 +121,14 @@ object PageTranslator {
                 translated = translated,
             )
         }
+        diag.append(" hasil ${result.size} via $lastTranslateRoute")
         if (result.isNotEmpty()) cache.put(key, result)
-        result
+        TranslateResult(result, diag.toString())
     }
+
+    @Volatile
+    private var lastTranslateRoute: String = "-"
+
 
     private suspend fun recognize(bitmap: Bitmap): List<OcrBlock> {
         val latin = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
@@ -284,12 +298,46 @@ object PageTranslator {
             TranslateLanguage.SPANISH,
         ).distinct()
         for (candidate in attempts) {
-            repeat(2) {
-                val translated = translateWith(candidate, text)
-                if (!translated.isNullOrBlank()) return translated
+            val translated = translateWith(candidate, text)
+            if (!translated.isNullOrBlank()) {
+                lastTranslateRoute = "ML Kit $candidate"
+                return translated
             }
         }
+        // ML Kit model download fails silently on some phones (no/blocked
+        // Play services), which used to drop every bubble. Online fallback
+        // with auto source-language detection keeps translation working.
+        val online = translateOnline(text)
+        if (!online.isNullOrBlank()) {
+            lastTranslateRoute = "online"
+            return online
+        }
+        lastTranslateRoute = "ML Kit+online gagal"
         return null
+    }
+
+    /** Free Google Translate web endpoint, source language auto-detected. */
+    private suspend fun translateOnline(text: String): String? = withContext(Dispatchers.IO) {
+        try {
+            val query = java.net.URLEncoder.encode(text.take(1200), "UTF-8")
+            val url = java.net.URL(
+                "https://translate.googleapis.com/translate_a/single" +
+                    "?client=gtx&sl=auto&tl=id&dt=t&q=$query",
+            )
+            val connection = url.openConnection() as java.net.HttpURLConnection
+            connection.connectTimeout = 8000
+            connection.readTimeout = 8000
+            connection.setRequestProperty("User-Agent", "Mozilla/5.0")
+            val body = connection.inputStream.bufferedReader().use { it.readText() }
+            val sentences = org.json.JSONArray(body).getJSONArray(0)
+            buildString {
+                for (i in 0 until sentences.length()) {
+                    append(sentences.getJSONArray(i).optString(0))
+                }
+            }.trim().ifBlank { null }
+        } catch (e: Exception) {
+            null
+        }
     }
 
     private suspend fun translateWith(source: String, text: String): String? {
