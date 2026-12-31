@@ -53,10 +53,14 @@ own = reachable
 if own:
     own_pkgs = {e["packageName"] for e in own}
     own_source_ids = {s["id"] for e in own for s in e.get("sources", [])}
+    own_names = {e["name"].lower() for e in own}
     nsfw = [
         e for e in nsfw
         if e["packageName"] not in own_pkgs
         and not own_source_ids.intersection(s["id"] for s in e.get("sources", []))
+        # Replace Keiyoushi entries whose source id differs only by a
+        # name suffix, e.g. "Hentai20.ink (unoriginal)" -> our Hentai20.ink.
+        and not any(e["name"].lower().startswith(n + " (") for n in own_names)
     ]
     nsfw = own + nsfw
     print(f"own extensions merged: {[e['name'] for e in own]}")

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="id.zulmeo.extension.hentaifox"
+    android:versionCode="106024"
+    android:versionName="1.6.24">
+
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-feature android:name="tachiyomi.extension" />
+
+    <application
+        android:label="HentaiFox"
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false">
+        <meta-data android:name="tachiyomi.extension.class"
+            android:value="id.zulmeo.extension.hentaifox.HentaiFox" />
+        <meta-data android:name="tachiyomix.name" android:value="HentaiFox" />
+        <meta-data android:name="tachiyomix.extensionLib" android:value="1.6" />
+        <meta-data android:name="tachiyomix.contentWarning" android:value="2" />
+    </application>
+</manifest>
