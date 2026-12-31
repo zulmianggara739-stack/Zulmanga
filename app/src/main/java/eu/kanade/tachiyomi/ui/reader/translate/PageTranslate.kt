@@ -1,6 +1,10 @@
 package eu.kanade.tachiyomi.ui.reader.translate
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.RectF
@@ -108,7 +112,7 @@ object PageTranslator {
                 translated = translated,
             )
         }
-        cache.put(key, result)
+        if (result.isNotEmpty()) cache.put(key, result)
         result
     }
 
@@ -119,8 +123,11 @@ object PageTranslator {
         val korean = TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
         val recognizers = listOf(latin, chinese, japanese, korean)
         try {
+            // Latin first: Spanish/English/etc. pages must never lose to a CJK
+            // recognizer hallucinating more characters from the artwork.
+            val latinBlocks = runOcr(latin, bitmap, rotation = 0)
+            val latinChars = charCount(latinBlocks)
             val candidates = mutableListOf<List<OcrBlock>>()
-            candidates += runOcr(latin, bitmap, rotation = 0)
             candidates += runOcr(korean, bitmap, rotation = 0)
             // Vertical CJK columns only read cleanly once rotated into rows.
             for (recognizer in listOf(chinese, japanese)) {
@@ -128,12 +135,72 @@ object PageTranslator {
                 candidates += runOcr(recognizer, bitmap, rotation = 270)
             }
             candidates += runOcr(chinese, bitmap, rotation = 0)
-            return candidates.maxByOrNull { blocks ->
-                blocks.sumOf { block -> block.text.count { !it.isWhitespace() } }
-            }.orEmpty()
+            val bestOther = candidates.maxByOrNull { charCount(it) }.orEmpty()
+            if (latinChars >= 20 && latinChars >= charCount(bestOther) / 2) {
+                return latinBlocks
+            }
+            val best = if (latinChars >= charCount(bestOther)) latinBlocks else bestOther
+            if (charCount(best) >= 20) return best
+
+            // Weak/empty result: retry Latin on a contrast-boosted upscale and
+            // on overlapping page halves, which rescues big comic lettering
+            // that full-page detection sometimes skips.
+            val boosted = contrastBoost(bitmap)
+            val retries = mutableListOf<List<OcrBlock>>()
+            retries += runOcr(latin, boosted, rotation = 0).map { block ->
+                val sx = bitmap.width.toFloat() / boosted.width
+                val sy = bitmap.height.toFloat() / boosted.height
+                block.copy(
+                    rect = RectF(
+                        block.rect.left * sx, block.rect.top * sy,
+                        block.rect.right * sx, block.rect.bottom * sy,
+                    ),
+                )
+            }
+            val half = (bitmap.height * 0.55f).toInt().coerceAtLeast(1)
+            for (top in listOf(0, bitmap.height - half)) {
+                val crop = Bitmap.createBitmap(bitmap, 0, top, bitmap.width, half)
+                retries += runOcr(latin, crop, rotation = 0).map { block ->
+                    block.copy(
+                        rect = RectF(
+                            block.rect.left, block.rect.top + top,
+                            block.rect.right, block.rect.bottom + top,
+                        ),
+                    )
+                }
+            }
+            val bestRetry = retries.maxByOrNull { charCount(it) }.orEmpty()
+            return if (charCount(bestRetry) > charCount(best)) bestRetry else best
         } finally {
             recognizers.forEach { it.close() }
         }
+    }
+
+    private fun charCount(blocks: List<OcrBlock>): Int =
+        blocks.sumOf { block -> block.text.count { !it.isWhitespace() } }
+
+    /** Grayscale + contrast upscale so faint/small lettering reads better. */
+    private fun contrastBoost(bitmap: Bitmap): Bitmap {
+        val scale = if (max(bitmap.width, bitmap.height) < 1600) 1.5f else 1f
+        val width = (bitmap.width * scale).toInt().coerceAtLeast(1)
+        val height = (bitmap.height * scale).toInt().coerceAtLeast(1)
+        val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val matrix = ColorMatrix().apply {
+            setSaturation(0f)
+            postConcat(
+                ColorMatrix(
+                    floatArrayOf(
+                        1.6f, 0f, 0f, 0f, -70f,
+                        0f, 1.6f, 0f, 0f, -70f,
+                        0f, 0f, 1.6f, 0f, -70f,
+                        0f, 0f, 0f, 1f, 0f,
+                    ),
+                ),
+            )
+        }
+        val paint = Paint().apply { colorFilter = ColorMatrixColorFilter(matrix) }
+        Canvas(out).drawBitmap(bitmap, null, Rect(0, 0, width, height), paint)
+        return out
     }
 
     private suspend fun runOcr(recognizer: TextRecognizer, bitmap: Bitmap, rotation: Int): List<OcrBlock> {
@@ -206,8 +273,26 @@ object PageTranslator {
     }
 
     private suspend fun translateText(text: String): String? {
-        val source = detectLanguage(text) ?: return null
+        val source = detectLanguage(text)
         if (source == TranslateLanguage.INDONESIAN) return text
+        // Auto-detect chain: detected language first, then likely Latin
+        // fallbacks, so a failed model download never silently drops a page.
+        val attempts = listOfNotNull(
+            source,
+            spanishHeuristic(text)?.let { TranslateLanguage.SPANISH },
+            TranslateLanguage.ENGLISH,
+            TranslateLanguage.SPANISH,
+        ).distinct()
+        for (candidate in attempts) {
+            repeat(2) {
+                val translated = translateWith(candidate, text)
+                if (!translated.isNullOrBlank()) return translated
+            }
+        }
+        return null
+    }
+
+    private suspend fun translateWith(source: String, text: String): String? {
         val options = TranslatorOptions.Builder()
             .setSourceLanguage(source)
             .setTargetLanguage(TranslateLanguage.INDONESIAN)
@@ -224,16 +309,30 @@ object PageTranslator {
         }
     }
 
-    private suspend fun detectLanguage(text: String): String? {
+    /** Strong Spanish signals that language ID sometimes misses on short text. */
+    private fun spanishHeuristic(text: String): Boolean? {
+        val lower = " " + text.lowercase() + " "
+        if (lower.any { it in "ñ¿¡" }) return true
+        val words = listOf(
+            " que ", " las ", " los ", " una ", " para ", " con ", " esta ",
+            " este ", " hasta ", " cuando ", " donde ", " porque ", " pero ",
+            " todas ", " solo ", " horas ", " mañana", " deber", " tengo ",
+        )
+        return if (words.count { it in lower } >= 2) true else null
+    }
+
+    private suspend fun detectLanguage(text: String): String {
         // Script is a stronger signal than language ID for CJK comic text.
         when {
             text.any { it in '\u3040'..'\u30FF' } -> return TranslateLanguage.JAPANESE
             text.any { it in '\uAC00'..'\uD7A3' } -> return TranslateLanguage.KOREAN
             text.any { it in '\u4E00'..'\u9FFF' } -> return TranslateLanguage.CHINESE
         }
+        if (spanishHeuristic(text) == true) return TranslateLanguage.SPANISH
         val identifier = LanguageIdentification.getClient()
         return try {
             val code = identifier.identifyLanguage(text).await()
+            // "und" (undetermined) and unsupported codes fall back to English.
             TranslateLanguage.fromLanguageTag(code) ?: TranslateLanguage.ENGLISH
         } catch (e: Exception) {
             TranslateLanguage.ENGLISH
