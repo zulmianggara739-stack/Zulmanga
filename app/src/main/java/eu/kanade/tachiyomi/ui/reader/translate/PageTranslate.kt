@@ -1,3 +1,5 @@
+// Adapted from https://github.com/mannu691/TachiyomiAT (smartMergeBlocks architecture)
+// Copyright TachiyomiAT contributors, Apache License 2.0
 package eu.kanade.tachiyomi.ui.reader.translate
 
 import android.graphics.Bitmap
@@ -112,7 +114,7 @@ object PageTranslator {
             return@withContext TranslateResult(emptyList(), diag.toString(), 0, 0, lastOcrError)
         }
 
-        val bubbles = groupBlocks(blocks, scaled.width)
+        val bubbles = smartMergeBlocks(blocks, scaled.width)
             .map { group ->
                 val rect = RectF(group.first().rect)
                 group.drop(1).forEach { rect.union(it.rect) }
@@ -371,7 +373,10 @@ object PageTranslator {
     }
 
     /** Merges OCR blocks that sit close together into one speech bubble. */
-    private fun groupBlocks(blocks: List<OcrBlock>, pageWidth: Int): List<List<OcrBlock>> {
+    // Adapted from TachiyomiAT smartMergeBlocks (Apache-2.0): merge blocks
+    // of similar width, close x, sequential y into one balloon, plus
+    // ZulManga proximity grouping.
+    private fun smartMergeBlocks(blocks: List<OcrBlock>, pageWidth: Int): List<List<OcrBlock>> {
         val gap = pageWidth * 0.035f
         val parent = IntArray(blocks.size) { it }
         fun find(i: Int): Int {
@@ -382,7 +387,16 @@ object PageTranslator {
         for (i in blocks.indices) {
             for (j in i + 1 until blocks.size) {
                 val a = RectF(blocks[i].rect).apply { inset(-gap, -gap) }
-                if (RectF.intersects(a, blocks[j].rect)) {
+                val bi = blocks[i].rect
+                val bj = blocks[j].rect
+                val similarWidth = kotlin.math.abs(bi.width() - bj.width()) <
+                    0.45f * maxOf(bi.width(), bj.width())
+                val closeX = kotlin.math.abs(bi.centerX() - bj.centerX()) < pageWidth * 0.22f
+                val sequentialY = kotlin.math.abs(bi.centerY() - bj.centerY()) <
+                    maxOf(bi.height(), bj.height()) * 2.2f + gap
+                if (RectF.intersects(a, blocks[j].rect) ||
+                    (similarWidth && closeX && sequentialY)
+                ) {
                     parent[find(i)] = find(j)
                 }
             }
@@ -442,11 +456,14 @@ object PageTranslator {
         if (words.size == 1 && letters <= 4 && small &&
             text.lowercase().trim('.', '!', '?', ',') !in SHORT_DIALOGUE
         ) return false
-        if (small && letters < 6) return false
+        if (small && letters < 6 && words.size < 3) return false
         // v1.14: scanlation credits page garbage (Discord links, staff
         // lists) is not dialogue.
         val lowerText = text.lowercase()
         if (CREDIT_MARKERS.any { lowerText.contains(it) }) return false
+        // v1.18: clear multi-word sentences are dialogue even when small
+        // or all-caps (THAT'LL BE IT FOR TODAY was filtered in v1.17).
+        if (words.size >= 3 && letters >= 8) return true
         return true
     }
 

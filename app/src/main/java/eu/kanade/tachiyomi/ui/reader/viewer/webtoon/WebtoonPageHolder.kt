@@ -13,6 +13,8 @@ import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageErrorView
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderProgressIndicator
+import eu.kanade.tachiyomi.ui.reader.translate.PageTranslationOverlayView
+import eu.kanade.tachiyomi.ui.reader.translate.TranslationStore
 import eu.kanade.tachiyomi.ui.reader.viewer.processStripImage
 import eu.kanade.tachiyomi.util.system.dpToPx
 import kotlinx.coroutines.Dispatchers
@@ -68,6 +70,12 @@ class WebtoonPageHolder(
 
     private val scope = MainScope()
 
+    // ZulManga v1.18: translation overlay as child of this page holder.
+    private val translationOverlay = PageTranslationOverlayView(context).also {
+        frame.addView(it, MATCH_PARENT, MATCH_PARENT)
+    }
+    private var translationJob: Job? = null
+
     /**
      * Job for loading the page.
      */
@@ -86,6 +94,18 @@ class WebtoonPageHolder(
      */
     fun bind(page: ReaderPage) {
         this.page = page
+        translationJob?.cancel()
+        translationOverlay.setBubbles(emptyList())
+        translationJob = scope.launch {
+            TranslationStore.state.collect { state ->
+                val bubbles = if (state.hidden || state.chapterId != page.chapter.chapter.id) {
+                    emptyList()
+                } else {
+                    state.pages[page.index].orEmpty()
+                }
+                translationOverlay.setBubbles(bubbles)
+            }
+        }
         frame.pageColorFilter = viewer.pageColorFilter
         loadJob?.cancel()
         loadJob = scope.launch { loadPageAndProcessStatus() }
@@ -107,6 +127,8 @@ class WebtoonPageHolder(
      * Called when the view is recycled and added to the view pool.
      */
     override fun recycle() {
+        translationJob?.cancel()
+        translationOverlay.setBubbles(emptyList())
         loadJob?.cancel()
         loadJob = null
 

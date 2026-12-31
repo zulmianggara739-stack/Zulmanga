@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
+import eu.kanade.tachiyomi.ui.reader.translate.PageTranslationOverlayView
+import eu.kanade.tachiyomi.ui.reader.translate.TranslationStore
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageErrorView
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderProgressIndicator
@@ -54,9 +56,24 @@ class PagerPageHolder(
      */
     private var loadJob: Job? = null
 
+    // ZulManga v1.18: translation overlay as child of this page holder.
+    private val translationOverlay = PageTranslationOverlayView(readerThemedContext).also {
+        addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
     init {
         pageColorFilter = viewer.pageColorFilter
         loadJob = scope.launch { loadPageAndProcessStatus() }
+        scope.launch {
+            TranslationStore.state.collect { state ->
+                val bubbles = if (state.hidden || state.chapterId != page.chapter.chapter.id) {
+                    emptyList()
+                } else {
+                    state.pages[page.index].orEmpty()
+                }
+                translationOverlay.setBubbles(bubbles)
+            }
+        }
     }
 
     /**

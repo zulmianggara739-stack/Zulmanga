@@ -11,7 +11,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.view.PixelCopy
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.Toast
@@ -108,7 +107,7 @@ import eu.kanade.tachiyomi.ui.reader.setting.ReaderSettingsViewModel
 import eu.kanade.tachiyomi.ui.reader.setting.ReadingMode
 import eu.kanade.tachiyomi.ui.reader.translate.PageTranslator
 import eu.kanade.tachiyomi.ui.reader.translate.TranslatedBubble
-import eu.kanade.tachiyomi.ui.reader.translate.TranslationOverlay
+import eu.kanade.tachiyomi.ui.reader.translate.TranslationStore
 import eu.kanade.tachiyomi.ui.reader.viewer.LocalPageColorFilter
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerEasing
@@ -349,10 +348,8 @@ class ReaderActivity : BaseActivity() {
 
                 ReaderNavigationOverlay(state = navigationOverlayState)
 
-                // ZulManga: translated bubbles sit inside the original balloons.
-                if (translatedBubbles.isNotEmpty() && !translateHidden && !hideOverlayForCapture) {
-                    TranslationOverlay(bubbles = translatedBubbles)
-                }
+                // v1.18: overlay lives inside each page holder (TachiyomiAT
+                // architecture), not at Activity level.
                 chapterTranslateProgress?.takeIf { !hideProgressChip }?.let { progress ->
                     Text(
                         text = progress,
@@ -372,96 +369,6 @@ class ReaderActivity : BaseActivity() {
                         startChapterTranslate()
                     }
                 }
-                // Keep chapter bubbles glued to the page while scrolling.
-                // state.currentPage is 1-based; chapterBubbles is keyed 0-based.
-                val currentPageIndex = (state.currentPage - 1).coerceAtLeast(0)
-                LaunchedEffect(currentPageIndex, chapterBubbles, translateHidden) {
-                    while (true) {
-                        // v1.17: merge capture bubbles (accurate on screen)
-                        // with chapter bubbles (below the fold), deduped by
-                        // bounds+text so the same balloon never shows twice.
-                        val merged = mutableListOf<TranslatedBubble>()
-                        if (capturePageIndex == currentPageIndex && captureBubbles.isNotEmpty()) {
-                            val rect = findVisiblePageRect()
-                            val anchor = captureAnchorTop
-                            if (rect != null && anchor != null) {
-                                val dy = rect.top - anchor
-                                merged += captureBubbles.map { b ->
-                                    b.copy(rect = android.graphics.RectF(b.rect.left, b.rect.top + dy, b.rect.right, b.rect.bottom + dy))
-                                }
-                            }
-                        }
-                        chapterBubbles[currentPageIndex]?.takeIf { it.isNotEmpty() }?.let { relative ->
-                            mapChapterBubbles(relative)?.let { merged += it }
-                        }
-                        if (merged.isNotEmpty()) {
-                            translatedBubbles = dedupeBubbles(merged)
-                            translatedBubblesPage = currentPageIndex
-                        } else if (translatedBubblesPage != currentPageIndex ||
-                            chapterBubbles[currentPageIndex]?.isEmpty() == true
-                        ) {
-                            translatedBubbles = emptyList()
-                            translatedBubblesPage = -1
-                        }
-                        // Remap every frame so the overlay stays anchored
-                        // to its bubble on the page while scrolling, instead
-                        // of lagging behind / staying fixed on screen.
-                        androidx.compose.runtime.withFrameNanos { }
-                    }
-                }
-                LaunchedEffect(currentPageIndex) {
-                    if (!chapterBubbles.containsKey(currentPageIndex)) {
-                        translatedBubbles = emptyList()
-                    }
-                    if (translateAuto && !translateHidden &&
-                        readerPreferences.translateConsented.get() &&
-                        !chapterBubbles.containsKey(currentPageIndex)
-                    ) {
-                        delay(200)
-                        if (!chapterBubbles.containsKey(currentPageIndex)) {
-                            translateCurrentPage()
-                        }
-                    }
-                }
-
-                // v1.16: re-capture + translate whenever scrolling stops
-                // (debounce ~600ms) or the page changes, so bubbles further
-                // down a tall webtoon page (HAESONG WAKE UP...) get translated
-                // instead of only the first screenful.
-                LaunchedEffect(translateAuto, translateHidden) {
-                    var lastTop: Float? = null
-                    var lastPage = -1
-                    var stableMs = 0
-                    while (true) {
-                        delay(100)
-                        if (!translateAuto || translateHidden ||
-                            !readerPreferences.translateConsented.get() || isTranslating
-                        ) {
-                            stableMs = 0
-                            continue
-                        }
-                        val top = findVisiblePageRect()?.top
-                        val page = (state.currentPage - 1).coerceAtLeast(0)
-                        val moved = top == null || lastTop == null ||
-                            kotlin.math.abs(top - lastTop!!) > 24f || page != lastPage
-                        if (moved) {
-                            stableMs = 0
-                            lastTop = top
-                            lastPage = page
-                        } else {
-                            stableMs += 100
-                            val capturedTop = lastCaptureScrollTop
-                            val needCapture = page != lastCapturePageIndex ||
-                                capturedTop == null || top == null ||
-                                kotlin.math.abs(top - capturedTop) > 80f
-                            if (stableMs >= 450 && needCapture) {
-                                stableMs = 0
-                                translateCurrentPage()
-                            }
-                        }
-                    }
-                }
-
                 AppBars(state = state)
             }
 
@@ -482,7 +389,6 @@ class ReaderActivity : BaseActivity() {
                                 readerPreferences.translateConsented.set(true)
                                 showTranslateConsent = false
                                 startChapterTranslate()
-                                translateCurrentPage()
                             },
                         ) { Text("Lanjut") }
                     },
@@ -942,13 +848,14 @@ class ReaderActivity : BaseActivity() {
             return
         }
         // Button now only hides/shows; translation itself is automatic.
-        if (translatedBubbles.isNotEmpty() || chapterBubbles.isNotEmpty()) {
+        if (chapterBubbles.isNotEmpty()) {
             translateHidden = !translateHidden
+            TranslationStore.setHidden(translateHidden)
             return
         }
         translateHidden = false
+        TranslationStore.setHidden(false)
         startChapterTranslate()
-        translateCurrentPage()
     }
 
     /** Auto-translates every page of the current chapter in the background. */
@@ -963,13 +870,11 @@ class ReaderActivity : BaseActivity() {
         chapterTranslateJob?.cancel()
         chapterTranslateChapterId = chapter.chapter.id
         chapterBubbles = emptyMap()
-        captureBubbles = emptyList(); capturePageIndex = -1; captureAnchorTop = null
-        // v1.15: visible page FIRST via screen capture (no download wait),
-        // chapter job below prioritises current + next pages in order.
-        translateCurrentPage()
+        TranslationStore.setHidden(translateHidden)
         val startPage = (viewModel.state.value.currentPage - 1).coerceIn(0, pages.lastIndex)
         // v1.15 persistent cache: reopened chapter shows instantly.
         chapterBubbles = loadTranslateCache(chapter.chapter.id)
+        TranslationStore.setChapter(chapter.chapter.id, chapterBubbles)
         val allOrder = (startPage..pages.lastIndex) + (0 until startPage)
         val order = allOrder.filter { !chapterBubbles.containsKey(it) }
         chapterTranslateJob = lifecycleScope.launch {
@@ -1027,6 +932,7 @@ class ReaderActivity : BaseActivity() {
                                         }
                                         stats.bubbles(relative.size)
                                         chapterBubbles = chapterBubbles + (index to relative)
+                                        TranslationStore.putPage(chapter.chapter.id, index, relative)
                                         saveTranslateCache(chapter.chapter.id, chapterBubbles)
                                     } else {
                                         stats.recordError(
@@ -1054,7 +960,8 @@ class ReaderActivity : BaseActivity() {
                 jobs.awaitAll()
             }
             chapterTranslateProgress = null
-            toast(stats.toast(pages.size))
+            // v1.18: diagnostic toast only for real errors, not every chapter.
+            if (stats.hasError()) toast(stats.toast(pages.size))
         }
     }
 
@@ -1128,6 +1035,8 @@ class ReaderActivity : BaseActivity() {
                 firstError = e.javaClass.simpleName + ": " + (e.message ?: "-")
             }
         }
+        fun hasError(): Boolean = firstError != null
+
         fun toast(total: Int): String {
             val loaded = loadedPages.get()
             val avgW = if (loaded > 0) sumWidth.get() / loaded else 0
@@ -1174,264 +1083,6 @@ class ReaderActivity : BaseActivity() {
         } catch (e: Exception) {
             null
         }
-    }
-
-    /** Maps relative chapter bubbles onto the visible page view's rect. */
-    private fun mapChapterBubbles(
-        relative: List<TranslatedBubble>,
-    ): List<TranslatedBubble>? {
-        val pageRect = findVisiblePageRect() ?: return null
-        return relative.map { bubble ->
-            bubble.copy(
-                rect = android.graphics.RectF(
-                    pageRect.left + bubble.rect.left * pageRect.width(),
-                    pageRect.top + bubble.rect.top * pageRect.height(),
-                    pageRect.left + bubble.rect.right * pageRect.width(),
-                    pageRect.top + bubble.rect.bottom * pageRect.height(),
-                ),
-            )
-        }
-    }
-
-    /** Screen rect of the most-visible page image view, if any. */
-    private fun findVisiblePageRect(): android.graphics.RectF? {
-        val decor = window.decorView
-        val decorLoc = IntArray(2).also { decor.getLocationOnScreen(it) }
-        var best: android.graphics.RectF? = null
-        var bestArea = 0f
-        fun visit(view: android.view.View) {
-            if (view.javaClass.name.contains("ReaderPageImageView") &&
-                view.width > 0 && view.height > 0
-            ) {
-                val loc = IntArray(2).also { view.getLocationOnScreen(it) }
-                val rect = android.graphics.RectF(
-                    (loc[0] - decorLoc[0]).toFloat(),
-                    (loc[1] - decorLoc[1]).toFloat(),
-                    (loc[0] - decorLoc[0] + view.width).toFloat(),
-                    (loc[1] - decorLoc[1] + view.height).toFloat(),
-                )
-                val visible = android.graphics.RectF(rect)
-                val containsTop = rect.top <= decor.height * 0.25f && rect.bottom > decor.height * 0.25f
-                if (containsTop && bestArea < Float.MAX_VALUE / 2) { bestArea = Float.MAX_VALUE / 2; best = rect }
-                if (visible.intersect(
-                        android.graphics.RectF(
-                            0f, 0f, decor.width.toFloat(), decor.height.toFloat(),
-                        ),
-                    )
-                ) {
-                    val area = visible.width() * visible.height()
-                    if (area > bestArea && bestArea < Float.MAX_VALUE / 2) {
-                        bestArea = area
-                        best = rect
-                    }
-                }
-            }
-            if (view is android.view.ViewGroup) {
-                for (i in 0 until view.childCount) visit(view.getChildAt(i))
-            }
-        }
-        visit(decor)
-        return best
-    }
-
-    /** v1.17: drop duplicate overlays (same bounds overlap or same text). */
-    private fun dedupeBubbles(list: List<TranslatedBubble>): List<TranslatedBubble> {
-        fun norm(t: String) = t.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
-        val kept = mutableListOf<TranslatedBubble>()
-        for (b in list) {
-            val dup = kept.any { k ->
-                val inter = android.graphics.RectF(k.rect)
-                val overlaps = inter.intersect(b.rect) &&
-                    inter.width() * inter.height() >
-                    0.30f * minOf(k.rect.width() * k.rect.height(), b.rect.width() * b.rect.height())
-                val sameText = norm(k.translated) == norm(b.translated) ||
-                    norm(k.original) == norm(b.original)
-                val near = kotlin.math.abs(k.rect.centerX() - b.rect.centerX()) < 90f &&
-                    kotlin.math.abs(k.rect.centerY() - b.rect.centerY()) < 90f
-                overlaps || (sameText && near)
-            }
-            if (!dup) kept += b
-        }
-        return kept
-    }
-
-    private fun translateCurrentPage() {
-        if (isTranslating) return
-        // Hide the bars first so they are not part of the captured page.
-        setMenuVisibility(false)
-        hideProgressChip = true
-        hideOverlayForCapture = true
-        isTranslating = true
-        val capturePage = (viewModel.state.value.currentPage - 1).coerceAtLeast(0)
-        val pageRectAtCapture = findVisiblePageRect()
-        lastCaptureScrollTop = pageRectAtCapture?.top
-        lastCapturePageIndex = capturePage
-        lifecycleScope.launch {
-            delay(140)
-            val full = captureWindow()
-            hideProgressChip = false
-            hideOverlayForCapture = false
-            if (full == null) {
-                isTranslating = false
-                toast("Gagal mengambil gambar halaman")
-                return@launch
-            }
-            // v1.16 speed: crop to the visible page area and shrink to
-            // 720px wide before OCR; Latin-only fast path in PageTranslator.
-            val cropLeft = (pageRectAtCapture?.left ?: 0f).toInt().coerceIn(0, full.width - 1)
-            val cropTop = (pageRectAtCapture?.top ?: 0f).toInt().coerceIn(0, full.height - 1)
-            val cropRight = (pageRectAtCapture?.right ?: full.width.toFloat()).toInt()
-                .coerceIn(cropLeft + 1, full.width)
-            val cropBottom = (pageRectAtCapture?.bottom ?: full.height.toFloat()).toInt()
-                .coerceIn(cropTop + 1, full.height)
-            var bitmap = Bitmap.createBitmap(
-                full, cropLeft, cropTop, cropRight - cropLeft, cropBottom - cropTop,
-            )
-            var scaleBack = 1f
-            if (bitmap.width > 720) {
-                scaleBack = bitmap.width.toFloat() / 720f
-                bitmap = Bitmap.createScaledBitmap(
-                    bitmap, 720, (bitmap.height / scaleBack).toInt().coerceAtLeast(1), true,
-                )
-            }
-            val result = try {
-                PageTranslator.translatePage(bitmap, fastVisible = true)
-            } catch (e: Exception) {
-                null
-            }
-            isTranslating = false
-            val bubbles = result?.bubbles.orEmpty().map { b ->
-                b.copy(
-                    rect = android.graphics.RectF(
-                        cropLeft + b.rect.left * scaleBack,
-                        cropTop + b.rect.top * scaleBack,
-                        cropLeft + b.rect.right * scaleBack,
-                        cropTop + b.rect.bottom * scaleBack,
-                    ),
-                )
-            }
-            if (bubbles.isEmpty()) {
-                // v1.16: no dialog on this screenful is normal, not an
-                // error. Only surface the diagnostic toast for real
-                // failures (OCR exception / capture failure).
-                if (result?.error != null || lastCaptureRoute.contains("gagal")) {
-                    toast(
-                        "Terjemah gagal: " + (result?.diagnostic ?: "error") +
-                            " tangkap=$lastCaptureRoute",
-                    )
-                }
-                if (capturePageIndex == capturePage) {
-                    captureBubbles = emptyList()
-                    capturePageIndex = -1
-                    captureAnchorTop = null
-                }
-            } else if (capturePage ==
-                (viewModel.state.value.currentPage - 1).coerceAtLeast(0)
-            ) {
-                // v1.17: merge with previous capture of same page (shifted
-                // into the new anchor frame) instead of replacing, so
-                // bubbles above/below stay translated while scrolling.
-                val newAnchor = findVisiblePageRect()?.top
-                val oldAnchor = captureAnchorTop
-                val previous = if (capturePageIndex == capturePage && oldAnchor != null && newAnchor != null) {
-                    val dy = newAnchor - oldAnchor
-                    captureBubbles.map { b ->
-                        b.copy(rect = android.graphics.RectF(b.rect.left, b.rect.top + dy, b.rect.right, b.rect.bottom + dy))
-                    }
-                } else {
-                    emptyList()
-                }
-                captureBubbles = dedupeBubbles(bubbles + previous)
-                capturePageIndex = capturePage
-                captureAnchorTop = newAnchor
-                translatedBubbles = captureBubbles
-                translatedBubblesPage = capturePage
-            }
-        }
-    }
-
-    private var lastCaptureRoute: String = "-"
-
-    private suspend fun captureWindow(): Bitmap? {
-        val decor = window.decorView
-        if (decor.width <= 0 || decor.height <= 0) return null
-        // View-draw is PRIMARY: PixelCopy errors out on Zule's Vivo
-        // (Android 11) - diagnostic toast v1.7 "error tangkap=PixelCopy".
-        // Page image views (WebtoonStripImageView strips,
-        // SubsamplingScaleImageView tiles, PhotoView) draw their bitmaps
-        // in onDraw, so a software canvas gets the real page. Hardware
-        // layers can come out blank in a software canvas, so image views
-        // are switched to a software layer just for the capture.
-        val drawn = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
-        val canvas = android.graphics.Canvas(drawn)
-        canvas.drawColor(android.graphics.Color.BLACK)
-        val switched = mutableListOf<Pair<android.view.View, Int>>()
-        fun forceSoftware(view: android.view.View) {
-            val name = view.javaClass.name
-            if (view.layerType == android.view.View.LAYER_TYPE_HARDWARE &&
-                (name.contains("ImageView") || name.contains("PhotoView"))
-            ) {
-                switched += view to view.layerType
-                view.setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
-            }
-            if (view is android.view.ViewGroup) {
-                for (i in 0 until view.childCount) forceSoftware(view.getChildAt(i))
-            }
-        }
-        try {
-            forceSoftware(decor)
-            decor.draw(canvas)
-        } catch (e: Exception) {
-            // fall through to PixelCopy below
-        } finally {
-            switched.forEach { (view, type) -> view.setLayerType(type, null) }
-        }
-        if (!isNearUniform(drawn)) {
-            lastCaptureRoute = "draw"
-            return drawn
-        }
-        // Draw came out blank: PixelCopy as last resort only.
-        val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
-        val copied = try {
-            kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { continuation ->
-                PixelCopy.request(
-                    window,
-                    bitmap,
-                    { result ->
-                        if (continuation.isActive) {
-                            continuation.resume(result == PixelCopy.SUCCESS)
-                        }
-                    },
-                    Handler(Looper.getMainLooper()),
-                )
-            }
-        } catch (e: Exception) {
-            false
-        }
-        lastCaptureRoute = if (copied && !isNearUniform(bitmap)) {
-            "draw kosong->PixelCopy"
-        } else {
-            "draw+PixelCopy gagal"
-        }
-        return if (copied && !isNearUniform(bitmap)) bitmap else drawn
-    }
-
-    /** True when sampled pixels are (nearly) one colour: blank capture. */
-    private fun isNearUniform(bitmap: Bitmap): Boolean {
-        val colors = HashSet<Int>()
-        val stepX = maxOf(1, bitmap.width / 24)
-        val stepY = maxOf(1, bitmap.height / 24)
-        var x = 0
-        while (x < bitmap.width) {
-            var y = 0
-            while (y < bitmap.height) {
-                colors.add(bitmap.getPixel(x, y))
-                if (colors.size > 8) return false
-                y += stepY
-            }
-            x += stepX
-        }
-        return true
     }
 
     /**
