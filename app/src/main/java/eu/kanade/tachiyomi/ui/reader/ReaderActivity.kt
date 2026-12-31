@@ -356,25 +356,27 @@ class ReaderActivity : BaseActivity() {
                     }
                 }
                 // Keep chapter bubbles glued to the page while scrolling.
-                LaunchedEffect(state.currentPage, chapterBubbles, translateHidden) {
+                // state.currentPage is 1-based; chapterBubbles is keyed 0-based.
+                val currentPageIndex = (state.currentPage - 1).coerceAtLeast(0)
+                LaunchedEffect(currentPageIndex, chapterBubbles, translateHidden) {
                     while (true) {
-                        val relative = chapterBubbles[state.currentPage]
+                        val relative = chapterBubbles[currentPageIndex]
                         if (relative != null) {
                             mapChapterBubbles(relative)?.let { translatedBubbles = it }
                         }
                         delay(350)
                     }
                 }
-                LaunchedEffect(state.currentPage) {
-                    if (!chapterBubbles.containsKey(state.currentPage)) {
+                LaunchedEffect(currentPageIndex) {
+                    if (!chapterBubbles.containsKey(currentPageIndex)) {
                         translatedBubbles = emptyList()
                     }
                     if (translateAuto && !translateHidden &&
                         readerPreferences.translateConsented.get() &&
-                        !chapterBubbles.containsKey(state.currentPage)
+                        !chapterBubbles.containsKey(currentPageIndex)
                     ) {
                         delay(900)
-                        if (!chapterBubbles.containsKey(state.currentPage)) {
+                        if (!chapterBubbles.containsKey(currentPageIndex)) {
                             translateCurrentPage()
                         }
                     }
@@ -881,16 +883,28 @@ class ReaderActivity : BaseActivity() {
         chapterTranslateJob?.cancel()
         chapterTranslateChapterId = chapter.chapter.id
         chapterBubbles = emptyMap()
-        val startPage = viewModel.state.value.currentPage.coerceIn(0, pages.lastIndex)
+        val startPage = (viewModel.state.value.currentPage - 1).coerceIn(0, pages.lastIndex)
         val order = (startPage..pages.lastIndex) + (0 until startPage)
         chapterTranslateJob = lifecycleScope.launch {
             var done = 0
+            var totalBubbles = 0
+            var loadedPages = 0
             for (index in order) {
                 val page = pages[index]
                 chapterTranslateProgress =
                     "Menerjemahkan chapter ${done + 1}/${pages.size}"
                 try {
+                    // Pages not yet visited have no stream/imageUrl; ask the
+                    // loader and wait, otherwise the job races ahead marking
+                    // every page empty in seconds.
+                    chapter.pageLoader?.loadPage(page)
+                    var waited = 0
+                    while (page.stream == null && page.imageUrl == null && waited < 120) {
+                        delay(500)
+                        waited++
+                    }
                     val bitmap = loadPageBitmap(page)
+                    if (bitmap != null) loadedPages++
                     if (bitmap != null) {
                         val result = PageTranslator.translatePage(bitmap)
                         val relative = result.bubbles.map { bubble ->
@@ -903,6 +917,7 @@ class ReaderActivity : BaseActivity() {
                                 ),
                             )
                         }
+                        totalBubbles += relative.size
                         chapterBubbles = chapterBubbles + (index to relative)
                     } else {
                         chapterBubbles = chapterBubbles + (index to emptyList())
@@ -913,6 +928,10 @@ class ReaderActivity : BaseActivity() {
                 done++
             }
             chapterTranslateProgress = null
+            toast(
+                "Terjemah chapter: $totalBubbles balon dari " +
+                    "$loadedPages/${pages.size} halaman termuat",
+            )
         }
     }
 
