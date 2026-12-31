@@ -14,6 +14,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.preference.PreferenceManager
+import com.google.mlkit.common.MlKit
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.key.Keyer
@@ -117,6 +118,12 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
     @SuppressLint("LaunchActivityFromNotification")
     override fun onCreate() {
         super<Application>.onCreate()
+
+        // ZulManga: initialize ML Kit explicitly (in-reader translation).
+        // The MlKitInitProvider should do this, but on some OEM builds the
+        // bundled OCR detector stays null without it (NPE in
+        // com.google.mlkit.vision.text.internal zzo.zza).
+        runCatching { MlKit.initialize(this) }
 
         // Must run before the graph is built, since injecting dependencies initializes WebView and the
         // suffix can't be set once a provider exists in the process. Secondary processes die otherwise.

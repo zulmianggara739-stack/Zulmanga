@@ -91,3 +91,17 @@
     public <init>();
     public void destroy();
 }
+
+# ML Kit (ZulManga in-reader translation): components are discovered via
+# manifest meta-data class-name strings (MlKitComponentDiscoveryService)
+# and reflection, so R8 shrinking must not strip them. Without this the
+# bundled OCR detector stays null and process() NPEs inside
+# com.google.mlkit.vision.text.internal (zzo.zza) on device.
+-keep class com.google.mlkit.** { *; }
+-keep interface com.google.mlkit.** { *; }
+-keep class com.google.firebase.components.** { *; }
+-keep interface com.google.firebase.components.** { *; }
+-keep class com.google.android.gms.** { *; }
+-keep interface com.google.android.gms.** { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.firebase.components.**
