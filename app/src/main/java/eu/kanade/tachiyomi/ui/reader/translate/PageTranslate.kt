@@ -79,7 +79,8 @@ data class TranslateResult(
  */
 object PageTranslator {
 
-    private val cache = LruCache<String, List<TranslatedBubble>>(24)
+    private val cache = LruCache<String, List<TranslatedBubble>>(128)
+    private val textCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     suspend fun translatePage(rawBitmap: Bitmap): TranslateResult = withContext(Dispatchers.Default) {
         // ML Kit rejects some decoded configs (HARDWARE/RGB_565 on some
@@ -153,8 +154,8 @@ object PageTranslator {
      * and de-duplicated across tile overlaps.
      */
     private suspend fun recognizeTiled(bitmap: Bitmap): List<OcrBlock> {
-        val tileHeight = min(1800, max(900, (bitmap.width * 1.6f).toInt()))
-        val step = (tileHeight * 0.75f).toInt().coerceAtLeast(1)
+        val tileHeight = min(2200, max(1200, (bitmap.width * 2.2f).toInt()))
+        val step = (tileHeight * 0.82f).toInt().coerceAtLeast(1)
         val all = mutableListOf<OcrBlock>()
         var top = 0
         while (top < bitmap.height) {
@@ -162,11 +163,11 @@ object PageTranslator {
             if (height < 80) break
             val tile = Bitmap.createBitmap(bitmap, 0, top, bitmap.width, height)
             // Narrow pages read better upscaled; ML Kit likes ~1000px+ width.
-            val ocrBitmap = if (tile.width < 1000) {
-                val ratio = 1200f / tile.width
+            val ocrBitmap = if (tile.width < 850) {
+                val ratio = 1000f / tile.width
                 Bitmap.createScaledBitmap(
                     tile,
-                    1200,
+                    1000,
                     (tile.height * ratio).toInt().coerceAtLeast(1),
                     true,
                 )
@@ -240,7 +241,7 @@ object PageTranslator {
             val latinChars = charCount(latinBlocks)
             // Clear Latin page (English/Spanish/...): skip the CJK passes.
             // This also keeps tiled OCR of tall pages fast.
-            if (latinChars >= 40) return latinBlocks
+            if (latinChars >= 30) return latinBlocks
             val candidates = mutableListOf<List<OcrBlock>>()
             candidates += runOcr(korean, bitmap, rotation = 0)
             // Vertical CJK columns only read cleanly once rotated into rows.
@@ -416,6 +417,7 @@ object PageTranslator {
     // model download for every bubble of every page.
     private val translators = java.util.concurrent.ConcurrentHashMap<String, com.google.mlkit.nl.translate.Translator>()
     private val mlKitUnavailable = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val mlKitReady = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val languageIdentifier by lazy { LanguageIdentification.getClient() }
 
     /**
@@ -425,10 +427,13 @@ object PageTranslator {
      */
     private suspend fun translateTexts(texts: List<String>): List<String?> {
         if (texts.isEmpty()) return emptyList()
+        if (texts.all { textCache.containsKey(it) }) {
+            return texts.map { textCache[it] }
+        }
         val sample = texts.joinToString(" ").take(400)
         val source = detectLanguage(sample)
         if (source == TranslateLanguage.INDONESIAN) {
-            return texts.map { casualize(dedupeClauses(it)) }
+            return texts.map { casualize(dedupeClauses(it)) }.also { out -> texts.forEachIndexed { i, t -> textCache[t] = out[i] } }
         }
         val attempts = listOfNotNull(
             source,
@@ -441,7 +446,7 @@ object PageTranslator {
             val out = texts.map { translateWith(candidate, it) }
             if (out.all { !it.isNullOrBlank() }) {
                 lastTranslateRoute = "ML Kit $candidate"
-                return out.map { casualize(dedupeClauses(it!!)) }
+                return out.map { casualize(dedupeClauses(it!!)) }.also { done -> texts.forEachIndexed { i, t -> textCache[t] = done[i] } }
             }
             // Model missing/blocked: remember it so later pages go straight
             // online instead of retrying a failing download per bubble.
@@ -450,7 +455,7 @@ object PageTranslator {
         val online = translateOnlineBatch(texts)
         if (online != null) {
             lastTranslateRoute = "online batch"
-            return online.map { it?.let { t -> casualize(dedupeClauses(t)) } }
+            return online.map { it?.let { t -> casualize(dedupeClauses(t)) } }.also { done -> texts.forEachIndexed { i, t -> done[i]?.let { textCache[t] = it } } }
         }
         lastTranslateRoute = "ML Kit+online gagal"
         return texts.map { null }
@@ -475,8 +480,8 @@ object PageTranslator {
                     "?client=gtx&sl=auto&tl=id&dt=t&q=$query",
             )
             val connection = url.openConnection() as java.net.HttpURLConnection
-            connection.connectTimeout = 8000
-            connection.readTimeout = 8000
+            connection.connectTimeout = 6000
+            connection.readTimeout = 6000
             connection.setRequestProperty("User-Agent", "Mozilla/5.0")
             val body = connection.inputStream.bufferedReader().use { it.readText() }
             val sentences = org.json.JSONArray(body).getJSONArray(0)
@@ -500,7 +505,10 @@ object PageTranslator {
             )
         }
         return try {
-            translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
+            if (source !in mlKitReady) {
+                translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
+                mlKitReady += source
+            }
             translator.translate(text).await()
         } catch (e: Exception) {
             null

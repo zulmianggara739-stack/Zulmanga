@@ -894,11 +894,11 @@ class ReaderActivity : BaseActivity() {
             // v1.13 speed: pipeline downloads with OCR/translation.
             // Producer walks pages in priority order (current page first,
             // then forward), asking the loader for each and waiting for its
-            // cached stream; up to 3 pages OCR+translate in parallel while
+            // cached stream; up to 4 pages OCR+translate in parallel while
             // the next pages keep downloading. v1.12 did download -> OCR ->
             // per-bubble translate fully sequentially (~15 s/page).
             val stats = ChapterTranslateStats()
-            val semaphore = Semaphore(3)
+            val semaphore = Semaphore(4)
             chapterTranslateProgress = "Menerjemahkan chapter 0/${pages.size}"
             coroutineScope {
                 val jobs = mutableListOf<kotlinx.coroutines.Deferred<Unit>>()
@@ -915,10 +915,10 @@ class ReaderActivity : BaseActivity() {
                     // instead of re-downloading via imageUrl while the loader
                     // is still fetching the same image.
                     var waited = 0
-                    while (page.stream == null && waited < 240 &&
+                    while (page.stream == null && waited < 600 &&
                         page.status.javaClass.simpleName != "Error"
                     ) {
-                        delay(250)
+                        delay(100)
                         waited++
                     }
                     jobs += async {
@@ -1027,9 +1027,10 @@ class ReaderActivity : BaseActivity() {
             }
             android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             var sample = 1
-            while (bounds.outWidth / sample > 1600) sample *= 2
+            while (bounds.outWidth / sample > 1100) sample *= 2
             val options = android.graphics.BitmapFactory.Options().apply {
                 inSampleSize = sample
+                inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
             }
             android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
         } catch (e: Exception) {
