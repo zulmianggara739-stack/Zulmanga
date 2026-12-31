@@ -388,7 +388,10 @@ class ReaderActivity : BaseActivity() {
                             // while scrolling.
                             translatedBubbles = emptyList()
                         }
-                        delay(350)
+                        // Remap every frame so the overlay stays anchored
+                        // to its bubble on the page while scrolling, instead
+                        // of lagging behind / staying fixed on screen.
+                        androidx.compose.runtime.withFrameNanos { }
                     }
                 }
                 LaunchedEffect(currentPageIndex) {
@@ -1076,6 +1079,21 @@ class ReaderActivity : BaseActivity() {
     private fun mapChapterBubbles(
         relative: List<TranslatedBubble>,
     ): List<TranslatedBubble>? {
+        val pageRect = findVisiblePageRect() ?: return null
+        return relative.map { bubble ->
+            bubble.copy(
+                rect = android.graphics.RectF(
+                    pageRect.left + bubble.rect.left * pageRect.width(),
+                    pageRect.top + bubble.rect.top * pageRect.height(),
+                    pageRect.left + bubble.rect.right * pageRect.width(),
+                    pageRect.top + bubble.rect.bottom * pageRect.height(),
+                ),
+            )
+        }
+    }
+
+    /** Screen rect of the most-visible page image view, if any. */
+    private fun findVisiblePageRect(): android.graphics.RectF? {
         val decor = window.decorView
         val decorLoc = IntArray(2).also { decor.getLocationOnScreen(it) }
         var best: android.graphics.RectF? = null
@@ -1110,17 +1128,7 @@ class ReaderActivity : BaseActivity() {
             }
         }
         visit(decor)
-        val pageRect = best ?: return null
-        return relative.map { bubble ->
-            bubble.copy(
-                rect = android.graphics.RectF(
-                    pageRect.left + bubble.rect.left * pageRect.width(),
-                    pageRect.top + bubble.rect.top * pageRect.height(),
-                    pageRect.left + bubble.rect.right * pageRect.width(),
-                    pageRect.top + bubble.rect.bottom * pageRect.height(),
-                ),
-            )
-        }
+        return best
     }
 
     private fun translateCurrentPage() {
@@ -1153,8 +1161,26 @@ class ReaderActivity : BaseActivity() {
             } else if (capturePage ==
                 (viewModel.state.value.currentPage - 1).coerceAtLeast(0)
             ) {
-                translatedBubbles = bubbles
-                translatedBubblesPage = capturePage
+                // Anchor capture bubbles to the page (relative coords) so
+                // they move with the page when scrolling, not fixed on
+                // screen. The per-frame loop remaps them onto the page.
+                val pageRect = findVisiblePageRect()
+                if (pageRect != null && pageRect.width() > 0 && pageRect.height() > 0) {
+                    val relative = bubbles.map { bubble ->
+                        bubble.copy(
+                            rect = android.graphics.RectF(
+                                (bubble.rect.left - pageRect.left) / pageRect.width(),
+                                (bubble.rect.top - pageRect.top) / pageRect.height(),
+                                (bubble.rect.right - pageRect.left) / pageRect.width(),
+                                (bubble.rect.bottom - pageRect.top) / pageRect.height(),
+                            ),
+                        )
+                    }
+                    chapterBubbles = chapterBubbles + (capturePage to relative)
+                } else {
+                    translatedBubbles = bubbles
+                    translatedBubblesPage = capturePage
+                }
             }
         }
     }
