@@ -38,8 +38,8 @@ android {
     defaultConfig {
         applicationId = "id.zul.zulmanga"
 
-        versionCode = 51
-        versionName = "1.10"
+        versionCode = 52
+        versionName = "1.11"
 
         buildConfigField("boolean", "TELEMETRY_INCLUDED", "${Config.includeTelemetry}")
         buildConfigField("boolean", "UPDATER_ENABLED", "${Config.enableUpdater}")
@@ -321,7 +321,9 @@ dependencies {
     // String similarity
     implementation(libs.stringSimilarity)
 
-    // ZulManga in-reader page translation (ML Kit on-device OCR + Translate)
+    // ZulManga in-reader page translation. NOTE: com.google.mlkit:text-recognition*
+    // is the BUNDLED variant (models+libmlkit_google_ocr_pipeline.so in APK,
+    // no Play Services download); play-services-mlkit-* would be unbundled.
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     implementation("com.google.mlkit:text-recognition-japanese:16.0.1")

@@ -894,6 +894,7 @@ class ReaderActivity : BaseActivity() {
             var totalDialog = 0
             var sumWidth = 0L
             var sumHeight = 0L
+            var firstError: String? = null
             for (index in order) {
                 val page = pages[index]
                 chapterTranslateProgress =
@@ -920,6 +921,7 @@ class ReaderActivity : BaseActivity() {
                         val result = PageTranslator.translatePage(bitmap)
                         totalOcrBlocks += result.ocrBlocks
                         totalDialog += result.dialogCount
+                        if (firstError == null) firstError = result.error
                         val relative = result.bubbles.map { bubble ->
                             bubble.copy(
                                 rect = android.graphics.RectF(
@@ -936,7 +938,9 @@ class ReaderActivity : BaseActivity() {
                         chapterBubbles = chapterBubbles + (index to emptyList())
                     }
                 } catch (e: Exception) {
-                    failedPages++
+                    if (firstError == null) {
+                        firstError = e.javaClass.simpleName + ": " + (e.message ?: "-")
+                    }
                     chapterBubbles = chapterBubbles + (index to emptyList())
                 }
                 done++
@@ -948,7 +952,8 @@ class ReaderActivity : BaseActivity() {
                 "Terjemah chapter: $totalBubbles balon, " +
                     "$loadedPages/${pages.size} halaman termuat " +
                     "(gagal $failedPages), bitmap rata-rata ${avgW}x$avgH, " +
-                    "OCR $totalOcrBlocks blok, dialog $totalDialog",
+                    "OCR $totalOcrBlocks blok, dialog $totalDialog" +
+                    (firstError?.let { ", error: $it" } ?: ""),
             )
         }
     }

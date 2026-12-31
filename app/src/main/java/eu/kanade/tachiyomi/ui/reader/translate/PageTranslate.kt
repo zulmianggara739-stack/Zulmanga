@@ -69,6 +69,7 @@ data class TranslateResult(
     val diagnostic: String,
     val ocrBlocks: Int = 0,
     val dialogCount: Int = 0,
+    val error: String? = null,
 )
 
 /**
@@ -80,7 +81,15 @@ object PageTranslator {
 
     private val cache = LruCache<String, List<TranslatedBubble>>(24)
 
-    suspend fun translatePage(bitmap: Bitmap): TranslateResult = withContext(Dispatchers.Default) {
+    suspend fun translatePage(rawBitmap: Bitmap): TranslateResult = withContext(Dispatchers.Default) {
+        // ML Kit rejects some decoded configs (HARDWARE/RGB_565 on some
+        // devices); always OCR an ARGB_8888 copy.
+        val bitmap = if (rawBitmap.config == Bitmap.Config.ARGB_8888) {
+            rawBitmap
+        } else {
+            rawBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: rawBitmap
+        }
+        lastOcrError = null
         val key = cacheKey(bitmap)
         cache.get(key)?.let { return@withContext TranslateResult(it, "cache") }
         val diag = StringBuilder("bitmap ${bitmap.width}x${bitmap.height}")
@@ -97,7 +106,7 @@ object PageTranslator {
         val blocks = if (tall) recognizeTiled(bitmap) else recognize(scaled)
         diag.append(" OCR ${blocks.size} blok/${charCount(blocks)} huruf")
         if (blocks.isEmpty()) {
-            return@withContext TranslateResult(emptyList(), diag.toString(), 0, 0)
+            return@withContext TranslateResult(emptyList(), diag.toString(), 0, 0, lastOcrError)
         }
 
         val bubbles = groupBlocks(blocks, scaled.width)
@@ -132,7 +141,7 @@ object PageTranslator {
         }
         diag.append(" hasil ${result.size} via $lastTranslateRoute")
         if (result.isNotEmpty()) cache.put(key, result)
-        TranslateResult(result, diag.toString(), blocks.size, bubbles.size)
+        TranslateResult(result, diag.toString(), blocks.size, bubbles.size, lastOcrError)
     }
 
     /**
@@ -192,13 +201,35 @@ object PageTranslator {
     @Volatile
     private var lastTranslateRoute: String = "-"
 
+    /** First OCR exception of the current page, surfaced in the toast. */
+    @Volatile
+    var lastOcrError: String? = null
+        private set
+
+    // Recognizers are expensive native detectors. v1.10 created and closed
+    // all four for EVERY tile of EVERY page, which can throw / exhaust
+    // native resources on low-RAM phones (62/62 pages "gagal" in v1.10
+    // toast: loaded fine, then translate threw). Keep singletons for the
+    // process lifetime; ML Kit clients are thread-safe for process().
+    private val latinRecognizer: TextRecognizer by lazy {
+        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+    private val chineseRecognizer: TextRecognizer by lazy {
+        TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+    }
+    private val japaneseRecognizer: TextRecognizer by lazy {
+        TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+    }
+    private val koreanRecognizer: TextRecognizer by lazy {
+        TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
+    }
+
 
     private suspend fun recognize(bitmap: Bitmap): List<OcrBlock> {
-        val latin = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-        val chinese = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-        val japanese = TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
-        val korean = TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
-        val recognizers = listOf(latin, chinese, japanese, korean)
+        val latin = latinRecognizer
+        val chinese = chineseRecognizer
+        val japanese = japaneseRecognizer
+        val korean = koreanRecognizer
         try {
             // Latin first: Spanish/English/etc. pages must never lose to a CJK
             // recognizer hallucinating more characters from the artwork.
@@ -251,8 +282,11 @@ object PageTranslator {
             }
             val bestRetry = retries.maxByOrNull { charCount(it) }.orEmpty()
             return if (charCount(bestRetry) > charCount(best)) bestRetry else best
-        } finally {
-            recognizers.forEach { it.close() }
+        } catch (e: Exception) {
+            if (lastOcrError == null) {
+                lastOcrError = e.javaClass.simpleName + ": " + (e.message ?: "-")
+            }
+            return emptyList()
         }
     }
 
@@ -288,6 +322,9 @@ object PageTranslator {
         val text = try {
             recognizer.process(InputImage.fromBitmap(input, 0)).await()
         } catch (e: Exception) {
+            if (lastOcrError == null) {
+                lastOcrError = e.javaClass.simpleName + ": " + (e.message ?: "-")
+            }
             return emptyList()
         }
         return text.textBlocks.mapNotNull { block ->
