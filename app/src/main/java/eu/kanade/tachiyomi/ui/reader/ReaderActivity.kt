@@ -122,6 +122,9 @@ import eu.kanade.tachiyomi.util.system.toShareIntent
 import eu.kanade.tachiyomi.util.system.toast
 import eu.kanade.tachiyomi.util.view.setComposeContent
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -132,6 +135,8 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import logcat.LogPriority
 import mihon.app.di.AppGraph
 import mihon.core.metro.metroGraph
@@ -886,75 +891,117 @@ class ReaderActivity : BaseActivity() {
         val startPage = (viewModel.state.value.currentPage - 1).coerceIn(0, pages.lastIndex)
         val order = (startPage..pages.lastIndex) + (0 until startPage)
         chapterTranslateJob = lifecycleScope.launch {
-            var done = 0
-            var totalBubbles = 0
-            var loadedPages = 0
-            var failedPages = 0
-            var totalOcrBlocks = 0
-            var totalDialog = 0
-            var sumWidth = 0L
-            var sumHeight = 0L
-            var firstError: String? = null
-            for (index in order) {
-                val page = pages[index]
-                chapterTranslateProgress =
-                    "Menerjemahkan chapter ${done + 1}/${pages.size}"
-                try {
-                    // Pages not yet visited have no stream/imageUrl; ask the
-                    // loader and wait, otherwise the job races ahead marking
-                    // every page empty in seconds.
-                    chapter.pageLoader?.loadPage(page)
+            // v1.13 speed: pipeline downloads with OCR/translation.
+            // Producer walks pages in priority order (current page first,
+            // then forward), asking the loader for each and waiting for its
+            // cached stream; up to 3 pages OCR+translate in parallel while
+            // the next pages keep downloading. v1.12 did download -> OCR ->
+            // per-bubble translate fully sequentially (~15 s/page).
+            val stats = ChapterTranslateStats()
+            val semaphore = Semaphore(3)
+            chapterTranslateProgress = "Menerjemahkan chapter 0/${pages.size}"
+            coroutineScope {
+                val jobs = mutableListOf<kotlinx.coroutines.Deferred<Unit>>()
+                for (index in order) {
+                    val page = pages[index]
+                    try {
+                        chapter.pageLoader?.loadPage(page)
+                    } catch (e: Exception) {
+                        // Loader hiccup: stream wait below will time out and
+                        // the page is marked empty with the error recorded.
+                        stats.recordError(e)
+                    }
+                    // Wait for the reader's cached stream (ChapterCache file)
+                    // instead of re-downloading via imageUrl while the loader
+                    // is still fetching the same image.
                     var waited = 0
-                    while (page.stream == null && page.imageUrl == null && waited < 120) {
-                        delay(500)
+                    while (page.stream == null && waited < 240 &&
+                        page.status.javaClass.simpleName != "Error"
+                    ) {
+                        delay(250)
                         waited++
                     }
-                    val bitmap = loadPageBitmap(page)
-                    if (bitmap != null) {
-                        loadedPages++
-                        sumWidth += bitmap.width
-                        sumHeight += bitmap.height
-                    } else {
-                        failedPages++
-                    }
-                    if (bitmap != null) {
-                        val result = PageTranslator.translatePage(bitmap)
-                        totalOcrBlocks += result.ocrBlocks
-                        totalDialog += result.dialogCount
-                        if (firstError == null) firstError = result.error
-                        val relative = result.bubbles.map { bubble ->
-                            bubble.copy(
-                                rect = android.graphics.RectF(
-                                    bubble.rect.left / bitmap.width,
-                                    bubble.rect.top / bitmap.height,
-                                    bubble.rect.right / bitmap.width,
-                                    bubble.rect.bottom / bitmap.height,
-                                ),
-                            )
+                    jobs += async {
+                        semaphore.withPermit {
+                            try {
+                                val bitmap = loadPageBitmap(page)
+                                if (bitmap != null) {
+                                    stats.loaded(bitmap.width, bitmap.height)
+                                    val result = PageTranslator.translatePage(bitmap)
+                                    stats.result(result)
+                                    val relative = result.bubbles.map { bubble ->
+                                        bubble.copy(
+                                            rect = android.graphics.RectF(
+                                                bubble.rect.left / bitmap.width,
+                                                bubble.rect.top / bitmap.height,
+                                                bubble.rect.right / bitmap.width,
+                                                bubble.rect.bottom / bitmap.height,
+                                            ),
+                                        )
+                                    }
+                                    stats.bubbles(relative.size)
+                                    chapterBubbles = chapterBubbles + (index to relative)
+                                    bitmap.recycle()
+                                } else {
+                                    stats.failed()
+                                    chapterBubbles = chapterBubbles + (index to emptyList())
+                                }
+                            } catch (e: Exception) {
+                                stats.recordError(e)
+                                chapterBubbles = chapterBubbles + (index to emptyList())
+                            }
+                            val done = stats.done()
+                            chapterTranslateProgress =
+                                "Menerjemahkan chapter $done/${pages.size}"
                         }
-                        totalBubbles += relative.size
-                        chapterBubbles = chapterBubbles + (index to relative)
-                    } else {
-                        chapterBubbles = chapterBubbles + (index to emptyList())
                     }
-                } catch (e: Exception) {
-                    if (firstError == null) {
-                        firstError = e.javaClass.simpleName + ": " + (e.message ?: "-")
-                    }
-                    chapterBubbles = chapterBubbles + (index to emptyList())
                 }
-                done++
+                jobs.awaitAll()
             }
             chapterTranslateProgress = null
-            val avgW = if (loadedPages > 0) sumWidth / loadedPages else 0
-            val avgH = if (loadedPages > 0) sumHeight / loadedPages else 0
-            toast(
-                "Terjemah chapter: $totalBubbles balon, " +
-                    "$loadedPages/${pages.size} halaman termuat " +
-                    "(gagal $failedPages), bitmap rata-rata ${avgW}x$avgH, " +
-                    "OCR $totalOcrBlocks blok, dialog $totalDialog" +
-                    (firstError?.let { ", error: $it" } ?: ""),
-            )
+            toast(stats.toast(pages.size))
+        }
+    }
+
+    /** Thread-safe counters for the parallel chapter translation job. */
+    private class ChapterTranslateStats {
+        private val doneCount = java.util.concurrent.atomic.AtomicInteger(0)
+        private val totalBubbles = java.util.concurrent.atomic.AtomicInteger(0)
+        private val loadedPages = java.util.concurrent.atomic.AtomicInteger(0)
+        private val failedPages = java.util.concurrent.atomic.AtomicInteger(0)
+        private val totalOcrBlocks = java.util.concurrent.atomic.AtomicInteger(0)
+        private val totalDialog = java.util.concurrent.atomic.AtomicInteger(0)
+        private val sumWidth = java.util.concurrent.atomic.AtomicLong(0)
+        private val sumHeight = java.util.concurrent.atomic.AtomicLong(0)
+        @Volatile private var firstError: String? = null
+
+        fun done(): Int = doneCount.incrementAndGet()
+        fun bubbles(n: Int) { totalBubbles.addAndGet(n) }
+        fun failed() { failedPages.incrementAndGet() }
+        fun loaded(w: Int, h: Int) {
+            loadedPages.incrementAndGet()
+            sumWidth.addAndGet(w.toLong())
+            sumHeight.addAndGet(h.toLong())
+        }
+        fun result(r: eu.kanade.tachiyomi.ui.reader.translate.TranslateResult) {
+            totalOcrBlocks.addAndGet(r.ocrBlocks)
+            totalDialog.addAndGet(r.dialogCount)
+            if (firstError == null) firstError = r.error
+        }
+        fun recordError(e: Exception) {
+            if (firstError == null) {
+                firstError = e.javaClass.simpleName + ": " + (e.message ?: "-")
+            }
+        }
+        fun toast(total: Int): String {
+            val loaded = loadedPages.get()
+            val avgW = if (loaded > 0) sumWidth.get() / loaded else 0
+            val avgH = if (loaded > 0) sumHeight.get() / loaded else 0
+            return "Terjemah chapter: ${totalBubbles.get()} balon, " +
+                "$loaded/$total halaman termuat " +
+                "(gagal ${failedPages.get()}), bitmap rata-rata ${avgW}x$avgH, " +
+                "OCR ${totalOcrBlocks.get()} blok, dialog ${totalDialog.get()}" +
+                (firstError?.let { ", error: $it" } ?: "")
         }
     }
 

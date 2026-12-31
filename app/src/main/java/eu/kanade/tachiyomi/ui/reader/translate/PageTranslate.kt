@@ -125,9 +125,12 @@ object PageTranslator {
             .filter { isLikelyDialogue(it, scaled.width, scaled.height) }
 
         diag.append(" dialog ${bubbles.size}")
-        val result = bubbles.mapNotNull { bubble ->
-            val translated = translateText(bubble.text) ?: return@mapNotNull null
-            if (translated.isBlank()) return@mapNotNull null
+        // v1.13: one batched translation for the whole page instead of a
+        // sequential request (and translator setup) per bubble.
+        val translations = translateTexts(bubbles.map { dedupeClauses(it.text) })
+        val result = bubbles.mapIndexedNotNull { i, bubble ->
+            val translated = translations.getOrNull(i) ?: return@mapIndexedNotNull null
+            if (translated.isBlank()) return@mapIndexedNotNull null
             TranslatedBubble(
                 rect = RectF(
                     bubble.rect.left * scaleX,
@@ -381,48 +384,92 @@ object PageTranslator {
     }
 
     private fun isLikelyDialogue(block: OcrBlock, pageWidth: Int, pageHeight: Int): Boolean {
-        val letters = block.text.count { it.isLetter() }
+        val text = block.text.trim()
+        val letters = text.count { it.isLetter() }
         if (letters < 2) return false
         val area = block.rect.width() * block.rect.height()
         if (area > pageWidth * pageHeight * 0.45f) return false
         if (block.rect.width() < 12f || block.rect.height() < 12f) return false
+        // v1.13: drop sound-effect lettering drawn on the artwork (STEP,
+        // THUD, ...) that OCR picks up outside speech bubbles.
+        val words = text.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val small = block.rect.height() < pageWidth * 0.045f
+        val mostlySymbols = text.count { !it.isLetterOrDigit() && !it.isWhitespace() } > letters / 2
+        if (mostlySymbols) return false
+        val upper = text.count { it.isUpperCase() }
+        val lower = text.count { it.isLowerCase() }
+        if (words.size == 1 && upper >= 3 && lower == 0 && small) return false
+        if (words.size == 1 && letters <= 4 && small &&
+            text.lowercase().trim('.', '!', '?', ',') !in SHORT_DIALOGUE
+        ) return false
+        if (small && letters < 6) return false
         return true
     }
 
-    private suspend fun translateText(text: String): String? {
-        val source = detectLanguage(text)
-        if (source == TranslateLanguage.INDONESIAN) return text
-        // Auto-detect chain: detected language first, then likely Latin
-        // fallbacks, so a failed model download never silently drops a page.
+    private val SHORT_DIALOGUE = setOf(
+        "ya", "iya", "tidak", "no", "yes", "hah", "eh", "oh", "ah", "hmm",
+        "apa", "siapa", "kenapa", "tunggu", "stop", "oke", "ok", "baik",
+    )
+
+    // Translator clients + model downloads are cached per language for the
+    // process lifetime; v1.12 recreated a translator and re-checked the
+    // model download for every bubble of every page.
+    private val translators = java.util.concurrent.ConcurrentHashMap<String, com.google.mlkit.nl.translate.Translator>()
+    private val mlKitUnavailable = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val languageIdentifier by lazy { LanguageIdentification.getClient() }
+
+    /**
+     * Translates all bubbles of a page in one go: language is detected once,
+     * ML Kit clients are reused, and the online fallback sends ONE request
+     * with separator-joined bubbles instead of one request per bubble.
+     */
+    private suspend fun translateTexts(texts: List<String>): List<String?> {
+        if (texts.isEmpty()) return emptyList()
+        val sample = texts.joinToString(" ").take(400)
+        val source = detectLanguage(sample)
+        if (source == TranslateLanguage.INDONESIAN) {
+            return texts.map { casualize(dedupeClauses(it)) }
+        }
         val attempts = listOfNotNull(
             source,
-            spanishHeuristic(text)?.let { TranslateLanguage.SPANISH },
+            spanishHeuristic(sample)?.let { TranslateLanguage.SPANISH },
             TranslateLanguage.ENGLISH,
             TranslateLanguage.SPANISH,
         ).distinct()
         for (candidate in attempts) {
-            val translated = translateWith(candidate, text)
-            if (!translated.isNullOrBlank()) {
+            if (candidate in mlKitUnavailable) continue
+            val out = texts.map { translateWith(candidate, it) }
+            if (out.all { !it.isNullOrBlank() }) {
                 lastTranslateRoute = "ML Kit $candidate"
-                return translated
+                return out.map { casualize(dedupeClauses(it!!)) }
             }
+            // Model missing/blocked: remember it so later pages go straight
+            // online instead of retrying a failing download per bubble.
+            mlKitUnavailable += candidate
         }
-        // ML Kit model download fails silently on some phones (no/blocked
-        // Play services), which used to drop every bubble. Online fallback
-        // with auto source-language detection keeps translation working.
-        val online = translateOnline(text)
-        if (!online.isNullOrBlank()) {
-            lastTranslateRoute = "online"
-            return online
+        val online = translateOnlineBatch(texts)
+        if (online != null) {
+            lastTranslateRoute = "online batch"
+            return online.map { it?.let { t -> casualize(dedupeClauses(t)) } }
         }
         lastTranslateRoute = "ML Kit+online gagal"
-        return null
+        return texts.map { null }
+    }
+
+    /** One online request for the whole page; separator survives MT. */
+    private suspend fun translateOnlineBatch(texts: List<String>): List<String?>? {
+        val joined = texts.joinToString("\n@@@\n")
+        val body = translateOnline(joined) ?: return null
+        val parts = body.split(Regex("\\s*@@@\\s*"))
+        if (parts.size == texts.size) return parts.map { it.trim().ifBlank { null } }
+        // Separator mangled: fall back to per-bubble requests.
+        return texts.map { translateOnline(it) }
     }
 
     /** Free Google Translate web endpoint, source language auto-detected. */
     private suspend fun translateOnline(text: String): String? = withContext(Dispatchers.IO) {
         try {
-            val query = java.net.URLEncoder.encode(text.take(1200), "UTF-8")
+            val query = java.net.URLEncoder.encode(text.take(4000), "UTF-8")
             val url = java.net.URL(
                 "https://translate.googleapis.com/translate_a/single" +
                     "?client=gtx&sl=auto&tl=id&dt=t&q=$query",
@@ -444,20 +491,85 @@ object PageTranslator {
     }
 
     private suspend fun translateWith(source: String, text: String): String? {
-        val options = TranslatorOptions.Builder()
-            .setSourceLanguage(source)
-            .setTargetLanguage(TranslateLanguage.INDONESIAN)
-            .build()
-        val translator = Translation.getClient(options)
+        val translator = translators.getOrPut(source) {
+            Translation.getClient(
+                TranslatorOptions.Builder()
+                    .setSourceLanguage(source)
+                    .setTargetLanguage(TranslateLanguage.INDONESIAN)
+                    .build(),
+            )
+        }
         return try {
-            // First use downloads the language model (~30 MB) on device.
             translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
             translator.translate(text).await()
         } catch (e: Exception) {
             null
-        } finally {
-            translator.close()
         }
+    }
+
+    /** Drops repeated clauses ("...bangunkah Haesong? Dan bangun Haesong?"). */
+    private fun dedupeClauses(text: String): String {
+        val clauses = text.split(Regex("(?<=[.!?])\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
+        if (clauses.size < 2) return text.trim()
+        val kept = mutableListOf<String>()
+        val keptWords = mutableListOf<Set<String>>()
+        for (clause in clauses) {
+            val words = clause.lowercase().split(Regex("[^\\p{L}\\p{N}]+"))
+                .filter { it.length > 2 }.toSet()
+            val duplicate = keptWords.any { prev ->
+                words.isNotEmpty() && (prev.containsAll(words) ||
+                    words.intersect(prev).size >= (words.size * 0.8f).coerceAtLeast(1f))
+            }
+            if (!duplicate) {
+                kept += clause
+                keptWords += words
+            }
+        }
+        return kept.joinToString(" ")
+    }
+
+    /**
+     * Casual Indonesian post-processing: MT output is formal ("Bisakah Anda
+     * naik..."), comics read better as "Bisa nggak kamu naik...". This is a
+     * word-level rewrite, so it cannot fully rephrase stiff MT sentences.
+     */
+    private fun casualize(text: String): String {
+        var out = text
+        val rules = listOf(
+            Regex("(?i)\\bbisakah anda\\b") to "bisa nggak kamu",
+            Regex("(?i)\\bapakah anda\\b") to "kamu",
+            Regex("(?i)\\bapakah kamu\\b") to "kamu",
+            Regex("\\bAnda\\b") to "kamu",
+            Regex("\\banda\\b") to "kamu",
+            Regex("\\bSaya\\b") to "Aku",
+            Regex("\\bsaya\\b") to "aku",
+            Regex("\\bTidak\\b") to "Nggak",
+            Regex("\\btidak\\b") to "nggak",
+            Regex("\\bBagaimana\\b") to "Gimana",
+            Regex("\\bbagaimana\\b") to "gimana",
+            Regex("\\bMengapa\\b") to "Kenapa",
+            Regex("\\bmengapa\\b") to "kenapa",
+            Regex("\\bsedang\\b") to "lagi",
+            Regex("\\bSedang\\b") to "Lagi",
+            Regex("\\bakan\\b") to "bakal",
+            Regex("\\bAkan\\b") to "Bakal",
+            Regex("\\bingin\\b") to "pengen",
+            Regex("\\bIngin\\b") to "Pengen",
+            Regex("\\bmohon\\b") to "tolong",
+            Regex("\\bMohon\\b") to "Tolong",
+            Regex("\\btersebut\\b") to "itu",
+            Regex("\\bsangat\\b") to "banget",
+            Regex("\\bSangat\\b") to "Banget",
+            Regex("\\bbelum\\b") to "belum",
+            Regex("\\bSilakan\\b") to "Ayo",
+            Regex("\\bsilakan\\b") to "ayo",
+        )
+        for ((regex, replacement) in rules) out = regex.replace(out, replacement)
+        // Re-capitalize sentence starts after replacements.
+        out = Regex("(^|[.!?]\\s+)([a-z])").replace(out) { m ->
+            m.groupValues[1] + m.groupValues[2].uppercase()
+        }
+        return out
     }
 
     /** Strong Spanish signals that language ID sometimes misses on short text. */
@@ -480,15 +592,12 @@ object PageTranslator {
             text.any { it in '\u4E00'..'\u9FFF' } -> return TranslateLanguage.CHINESE
         }
         if (spanishHeuristic(text) == true) return TranslateLanguage.SPANISH
-        val identifier = LanguageIdentification.getClient()
         return try {
-            val code = identifier.identifyLanguage(text).await()
+            val code = languageIdentifier.identifyLanguage(text).await()
             // "und" (undetermined) and unsupported codes fall back to English.
             TranslateLanguage.fromLanguageTag(code) ?: TranslateLanguage.ENGLISH
         } catch (e: Exception) {
             TranslateLanguage.ENGLISH
-        } finally {
-            identifier.close()
         }
     }
 
@@ -547,11 +656,13 @@ fun TranslationOverlay(bubbles: List<TranslatedBubble>, modifier: Modifier = Mod
         bubbles.forEach { bubble ->
             var showOriginal by remember(bubble) { mutableStateOf(false) }
             val rect = bubble.rect
-            // Inset keeps the oval inside the bubble instead of over the art.
-            val insetX = rect.width() * 0.04f
-            val insetY = rect.height() * 0.04f
-            val widthPx = max(24f, rect.width() - insetX * 2)
-            val heightPx = max(24f, rect.height() - insetY * 2)
+            // OCR rect is only the text block; expand the oval so it covers
+            // the original lettering fully instead of leaving English
+            // peeking out around the edges (v1.12 screenshot).
+            val expandX = rect.width() * 0.16f + 6f
+            val expandY = rect.height() * 0.30f + 6f
+            val widthPx = max(32f, rect.width() + expandX * 2)
+            val heightPx = max(32f, rect.height() + expandY * 2)
             val text = if (showOriginal) bubble.original else bubble.translated
             val fontSize = with(density) {
                 val fit = sqrt(widthPx * heightPx / max(8, text.length)) * 0.92f
@@ -559,7 +670,7 @@ fun TranslationOverlay(bubbles: List<TranslatedBubble>, modifier: Modifier = Mod
             }
             Box(
                 modifier = Modifier
-                    .offset { IntOffset((rect.left + insetX).toInt(), (rect.top + insetY).toInt()) }
+                    .offset { IntOffset((rect.left - expandX).toInt(), (rect.top - expandY).toInt()) }
                     .size(with(density) { widthPx.toDp() }, with(density) { heightPx.toDp() })
                     .clip(RoundedCornerShape(50))
                     .background(Color.White.copy(alpha = 0.96f))
