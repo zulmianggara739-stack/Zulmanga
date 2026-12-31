@@ -77,23 +77,40 @@ class ExtensionsViewModel(
         getExtensions.subscribe(),
     ) { predicate, downloads, (_updates, _loaded, _available, _notLoaded) ->
         buildMap {
-            val updates = _updates.filter(predicate).map(extensionMapper(downloads))
+            // ZulManga: own zulmeo extensions pinned in their own section at the
+            // top so they are easy to find among the hundreds of store entries.
+            // They are removed from the sections below to avoid duplicates.
+            fun Extension.isZulmeo() = pkgName.startsWith("id.zulmeo.extension.")
+
+            val zulmeo = (_updates + _notLoaded + _loaded + _available)
+                .filter { it.isZulmeo() && predicate(it) }
+                .distinctBy { it.pkgName }
+                .sortedBy { it.name.lowercase() }
+                .map(extensionMapper(downloads))
+            if (zulmeo.isNotEmpty()) {
+                put(ExtensionUiModel.Header.Text("zulmeo", "Buatan zulmeo"), zulmeo)
+            }
+
+            val updates = _updates.filter { !it.isZulmeo() && predicate(it) }
+                .map(extensionMapper(downloads))
             if (updates.isNotEmpty()) {
                 put(ExtensionUiModel.Header.Resource(MR.strings.ext_updates_pending), updates)
             }
 
-            val notLoaded = _notLoaded.filter(predicate).map(extensionMapper(downloads))
+            val notLoaded = _notLoaded.filter { !it.isZulmeo() && predicate(it) }
+                .map(extensionMapper(downloads))
             if (notLoaded.isNotEmpty()) {
                 put(ExtensionUiModel.Header.Resource(MR.strings.ext_not_loaded), notLoaded)
             }
 
-            val loaded = _loaded.filter(predicate).map(extensionMapper(downloads))
+            val loaded = _loaded.filter { !it.isZulmeo() && predicate(it) }
+                .map(extensionMapper(downloads))
             if (loaded.isNotEmpty()) {
                 put(ExtensionUiModel.Header.Resource(MR.strings.ext_installed), loaded)
             }
 
             val languagesWithExtensions = _available
-                .filter(predicate)
+                .filter { !it.isZulmeo() && predicate(it) }
                 .groupBy { it.lang }
                 .toSortedMap(LocaleHelper.comparator)
                 .map { (lang, exts) ->
