@@ -154,7 +154,7 @@ object PageTranslator {
      * and de-duplicated across tile overlaps.
      */
     private suspend fun recognizeTiled(bitmap: Bitmap): List<OcrBlock> {
-        val tileHeight = min(2200, max(1200, (bitmap.width * 2.2f).toInt()))
+        val tileHeight = min(1600, max(1000, (bitmap.width * 1.8f).toInt()))
         val step = (tileHeight * 0.82f).toInt().coerceAtLeast(1)
         val all = mutableListOf<OcrBlock>()
         var top = 0
@@ -241,7 +241,7 @@ object PageTranslator {
             val latinChars = charCount(latinBlocks)
             // Clear Latin page (English/Spanish/...): skip the CJK passes.
             // This also keeps tiled OCR of tall pages fast.
-            if (latinChars >= 30) return latinBlocks
+            if (latinChars >= 20) return latinBlocks
             val candidates = mutableListOf<List<OcrBlock>>()
             candidates += runOcr(korean, bitmap, rotation = 0)
             // Vertical CJK columns only read cleanly once rotated into rows.
@@ -415,6 +415,7 @@ object PageTranslator {
         "discord", "gg/", ".gg", "http", "www.", "staff", "translator:",
         "proofreader", "typesetter", "cleaner:", "redrawer", "scanlator",
         "do not repost", "read at", "support the author",
+        "menerjemahkan chapter", "terjemah chapter", "balon,", "halaman termuat",
     )
 
     private val SHORT_DIALOGUE = setOf(
@@ -653,7 +654,7 @@ object PageTranslator {
         return hash.toString()
     }
 
-    private const val MAX_DIMENSION = 1800
+    private const val MAX_DIMENSION = 1400
 }
 
 private suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { continuation ->

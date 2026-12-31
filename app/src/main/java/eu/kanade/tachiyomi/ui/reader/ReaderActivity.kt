@@ -196,6 +196,12 @@ class ReaderActivity : BaseActivity() {
     private var chapterTranslateProgress by mutableStateOf<String?>(null)
     private var translateHidden by mutableStateOf(false)
     private var chapterTranslateJob: kotlinx.coroutines.Job? = null
+    // v1.15 capture overlay anchor: screen-coord bubbles + page top at
+    // capture time; remapped by scroll delta so they stay in the bubble.
+    private var captureBubbles: List<TranslatedBubble> = emptyList()
+    private var captureAnchorTop: Float? = null
+    private var capturePageIndex = -1
+    private var hideProgressChip by mutableStateOf(false)
     private var chapterTranslateChapterId: Long? = null
 
     /**
@@ -345,7 +351,7 @@ class ReaderActivity : BaseActivity() {
                 if (isTranslating) {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
-                chapterTranslateProgress?.let { progress ->
+                chapterTranslateProgress?.takeIf { !hideProgressChip }?.let { progress ->
                     Text(
                         text = progress,
                         color = Color.White,
@@ -369,6 +375,17 @@ class ReaderActivity : BaseActivity() {
                 val currentPageIndex = (state.currentPage - 1).coerceAtLeast(0)
                 LaunchedEffect(currentPageIndex, chapterBubbles, translateHidden) {
                     while (true) {
+                        if (capturePageIndex == currentPageIndex && captureBubbles.isNotEmpty()) {
+                            val rect = findVisiblePageRect()
+                            val anchor = captureAnchorTop
+                            if (rect != null && anchor != null) {
+                                val dy = rect.top - anchor
+                                translatedBubbles = captureBubbles.map { b ->
+                                    b.copy(rect = android.graphics.RectF(b.rect.left, b.rect.top + dy, b.rect.right, b.rect.bottom + dy))
+                                }
+                                translatedBubblesPage = currentPageIndex
+                            }
+                        } else {
                         val relative = chapterBubbles[currentPageIndex]
                         if (relative != null) {
                             if (relative.isEmpty()) {
@@ -388,6 +405,7 @@ class ReaderActivity : BaseActivity() {
                             // while scrolling.
                             translatedBubbles = emptyList()
                         }
+                        }
                         // Remap every frame so the overlay stays anchored
                         // to its bubble on the page while scrolling, instead
                         // of lagging behind / staying fixed on screen.
@@ -402,7 +420,7 @@ class ReaderActivity : BaseActivity() {
                         readerPreferences.translateConsented.get() &&
                         !chapterBubbles.containsKey(currentPageIndex)
                     ) {
-                        delay(900)
+                        delay(200)
                         if (!chapterBubbles.containsKey(currentPageIndex)) {
                             translateCurrentPage()
                         }
@@ -910,6 +928,10 @@ class ReaderActivity : BaseActivity() {
         chapterTranslateJob?.cancel()
         chapterTranslateChapterId = chapter.chapter.id
         chapterBubbles = emptyMap()
+        captureBubbles = emptyList(); capturePageIndex = -1; captureAnchorTop = null
+        // v1.15: visible page FIRST via screen capture (no download wait),
+        // chapter job below prioritises current + next pages in order.
+        translateCurrentPage()
         val startPage = (viewModel.state.value.currentPage - 1).coerceIn(0, pages.lastIndex)
         val order = (startPage..pages.lastIndex) + (0 until startPage)
         chapterTranslateJob = lifecycleScope.launch {
@@ -938,7 +960,7 @@ class ReaderActivity : BaseActivity() {
                                 // Wait briefly for the cached stream, then
                                 // fall back to downloading imageUrl directly.
                                 var waited = 0
-                                while (page.stream == null && waited < 150 &&
+                                while (page.stream == null && waited < 60 &&
                                     page.status.javaClass.simpleName != "Error"
                                 ) {
                                     delay(100)
@@ -1064,7 +1086,7 @@ class ReaderActivity : BaseActivity() {
             }
             android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             var sample = 1
-            while (bounds.outWidth / sample > 1100) sample *= 2
+            while (bounds.outWidth / sample > 900) sample *= 2
             val options = android.graphics.BitmapFactory.Options().apply {
                 inSampleSize = sample
                 inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
@@ -1110,6 +1132,8 @@ class ReaderActivity : BaseActivity() {
                     (loc[1] - decorLoc[1] + view.height).toFloat(),
                 )
                 val visible = android.graphics.RectF(rect)
+                val containsTop = rect.top <= decor.height * 0.25f && rect.bottom > decor.height * 0.25f
+                if (containsTop && bestArea < Float.MAX_VALUE / 2) { bestArea = Float.MAX_VALUE / 2; best = rect }
                 if (visible.intersect(
                         android.graphics.RectF(
                             0f, 0f, decor.width.toFloat(), decor.height.toFloat(),
@@ -1117,7 +1141,7 @@ class ReaderActivity : BaseActivity() {
                     )
                 ) {
                     val area = visible.width() * visible.height()
-                    if (area > bestArea) {
+                    if (area > bestArea && bestArea < Float.MAX_VALUE / 2) {
                         bestArea = area
                         best = rect
                     }
@@ -1135,10 +1159,12 @@ class ReaderActivity : BaseActivity() {
         if (isTranslating) return
         // Hide the bars first so they are not part of the captured page.
         setMenuVisibility(false)
+        hideProgressChip = true
         isTranslating = true
         lifecycleScope.launch {
-            delay(400)
+            delay(150)
             val bitmap = captureWindow()
+            hideProgressChip = false
             if (bitmap == null) {
                 isTranslating = false
                 toast("Gagal mengambil gambar halaman")
@@ -1164,23 +1190,14 @@ class ReaderActivity : BaseActivity() {
                 // Anchor capture bubbles to the page (relative coords) so
                 // they move with the page when scrolling, not fixed on
                 // screen. The per-frame loop remaps them onto the page.
-                val pageRect = findVisiblePageRect()
-                if (pageRect != null && pageRect.width() > 0 && pageRect.height() > 0) {
-                    val relative = bubbles.map { bubble ->
-                        bubble.copy(
-                            rect = android.graphics.RectF(
-                                (bubble.rect.left - pageRect.left) / pageRect.width(),
-                                (bubble.rect.top - pageRect.top) / pageRect.height(),
-                                (bubble.rect.right - pageRect.left) / pageRect.width(),
-                                (bubble.rect.bottom - pageRect.top) / pageRect.height(),
-                            ),
-                        )
-                    }
-                    chapterBubbles = chapterBubbles + (capturePage to relative)
-                } else {
-                    translatedBubbles = bubbles
-                    translatedBubblesPage = capturePage
-                }
+                // v1.15: keep SCREEN coords + anchor. Mapping capture
+                // bubbles relative to the full tall webtoon strip put
+                // them at the top of the page (y fraction ~0).
+                captureBubbles = bubbles
+                capturePageIndex = capturePage
+                captureAnchorTop = findVisiblePageRect()?.top
+                translatedBubbles = bubbles
+                translatedBubblesPage = capturePage
             }
         }
     }
