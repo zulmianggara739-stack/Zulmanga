@@ -873,7 +873,7 @@ class ReaderActivity : BaseActivity() {
         // v1.15 persistent cache: reopened chapter shows instantly.
         chapterBubbles = loadTranslateCache(chapter.chapter.id)
         TranslationStore.setChapter(chapter.chapter.id, chapterBubbles)
-        val order = pages.indices.filter { !chapterBubbles.containsKey(it) }
+        val order = pages.indices.filter { chapterBubbles[it].isNullOrEmpty() } // v1.20: empty != done
         chapterTranslateJob = lifecycleScope.launch {
             // v1.19: dynamic priority scheduler. v1.18 launched every page
             // job at once behind a semaphore, so far pages grabbed the
@@ -1029,8 +1029,11 @@ class ReaderActivity : BaseActivity() {
                 saveTranslateCache(chapter.chapter.id, chapterBubbles)
             }
             chapterTranslateProgress = null
-            // v1.18: diagnostic toast only for real errors, not every chapter.
-            if (stats.hasError()) toast(stats.toast(pages.size))
+            // v1.20: diagnostic toast with failing stage when error OR
+            // zero bubbles, so a screenshot identifies OCR/filter/translate.
+            if (stats.hasError() || stats.bubbleCount() == 0) {
+                toast(stats.toast(pages.size) + " tahap=" + stats.stage())
+            }
         }
     }
 
@@ -1041,6 +1044,7 @@ class ReaderActivity : BaseActivity() {
         try {
             val root = org.json.JSONObject()
             map.forEach { (index, bubbles) ->
+                if (bubbles.isEmpty()) return@forEach // v1.20: never cache empty
                 val arr = org.json.JSONArray()
                 bubbles.forEach { b ->
                     arr.put(org.json.JSONObject()
@@ -1062,6 +1066,7 @@ class ReaderActivity : BaseActivity() {
             val out = mutableMapOf<Int, List<TranslatedBubble>>()
             root.keys().forEach { key ->
                 val arr = root.getJSONArray(key)
+                if (arr.length() == 0) return@forEach
                 out[key.toInt()] = (0 until arr.length()).map { i ->
                     val o = arr.getJSONObject(i)
                     TranslatedBubble(
@@ -1105,6 +1110,14 @@ class ReaderActivity : BaseActivity() {
             }
         }
         fun hasError(): Boolean = firstError != null
+        fun bubbleCount(): Int = totalBubbles.get()
+        fun stage(): String = when {
+            loadedPages.get() == 0 -> "muat-gambar"
+            totalOcrBlocks.get() == 0 -> "OCR-kosong"
+            totalDialog.get() == 0 -> "filter-dialog"
+            totalBubbles.get() == 0 -> "terjemah-kosong"
+            else -> "overlay"
+        }
 
         fun toast(total: Int): String {
             val loaded = loadedPages.get()

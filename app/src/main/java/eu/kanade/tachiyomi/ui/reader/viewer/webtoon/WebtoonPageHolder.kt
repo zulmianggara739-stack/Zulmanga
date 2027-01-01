@@ -84,7 +84,7 @@ class WebtoonPageHolder(
     init {
         refreshLayoutParams()
 
-        frame.onImageLoaded = { onImageDecoded() }
+        frame.onImageLoaded = { translationOverlay.bringToFront(); onImageDecoded() }
         frame.onImageLoadError = { error -> setError(error) }
         frame.onScaleChanged = { viewer.activity.hideMenu() }
     }

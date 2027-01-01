@@ -72,12 +72,19 @@ class PageTranslationOverlayView(context: Context) : View(context) {
     init {
         isClickable = false
         isFocusable = false
+        // v1.20: the page image view is added to the holder AFTER this
+        // overlay (ReaderPageImageView.setImage addView), so without a
+        // raised Z the opaque page image covered every bubble - progress
+        // ran, bubbles existed, nothing was visible (v1.19 video).
+        elevation = 24f
+        translationZ = 24f
     }
 
     fun setBubbles(newBubbles: List<TranslatedBubble>) {
         if (bubbles == newBubbles) return
         bubbles = newBubbles
         visibility = if (bubbles.isEmpty()) GONE else VISIBLE
+        if (bubbles.isNotEmpty()) bringToFront()
         invalidate()
     }
 
